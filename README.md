@@ -1,1 +1,81 @@
 # Harness
+
+A local, general-purpose agent harness. **Claude orchestrates, Antigravity executes**, and the team is meant to get better with every task.
+
+It follows a two-level recursion:
+
+- **Level 1, task-level recursion: Propose → Probe → Compose** (built, step 1)
+  - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
+  - **Probe:** Antigravity attempts an atomic goal through the agy-bridge MCP server. Claude checks the output against success criteria and, if it falls short, sends targeted feedback as a follow-up in the same Antigravity session. Up to `HARNESS_MAX_ATTEMPTS` tries.
+  - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
+- **Level 2, cross-task recursion: Reflect → Update** (step 3, not built yet)
+
+Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard (step 2) and the learning loop (step 3) are built on top of it.
+
+## Roadmap
+
+1. ✅ Core loop: Propose → Probe → Compose, with SQLite event log
+2. Local dashboard: FastAPI + a page at `localhost` showing each task as a live tree/timeline
+3. Learning loop: Reflect → Update, lessons fed into future Propose steps
+4. Practice tasks + scorecard to show the team improving
+
+## Setup
+
+Requires Python 3.11+.
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+```
+
+Credentials for Claude: set `ANTHROPIC_API_KEY`, or run `ant auth login` once (the SDK picks it up).
+
+Point the harness at your agy-bridge MCP server, using the same command your MCP client config uses to start it:
+
+```bash
+export AGY_BRIDGE_COMMAND="node /path/to/agy-bridge/index.js"   # example; use your real command
+```
+
+## Usage
+
+```bash
+# Try it without Antigravity: the executor is faked, Claude is real
+harness run "Outline a plan for a CLI that counts words in a file" --mock
+
+# Real run: Antigravity works inside --cwd
+harness run "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" --cwd ~/scratch/demo
+
+harness list              # recent tasks
+harness show <task_id>    # the Propose/Probe/Compose tree with checks and executor output
+```
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HARNESS_MODEL` | `claude-opus-5-5` | Orchestrator model |
+| `HARNESS_EFFORT` | `high` | Claude effort: `low` … `max` |
+| `HARNESS_MAX_DEPTH` | `2` | How many times a goal may be split |
+| `HARNESS_MAX_ATTEMPTS` | `3` | Probe retries per atomic goal |
+| `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
+| `AGY_BRIDGE_COMMAND` | — | Command that starts the agy-bridge MCP server (stdio) |
+| `AGY_MODEL` | — | Optional Antigravity model override |
+| `HARNESS_DB` | `harness.db` | Where the event log lives |
+
+## Code map
+
+| File | What it does |
+|---|---|
+| `harness/loop.py` | The recursive Propose → Probe → Compose loop |
+| `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects |
+| `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
+| `harness/store.py` | SQLite schema and read/write helpers |
+| `harness/cli.py` | `harness run / list / show` |
+
+## Tests
+
+```bash
+pytest
+```
+
+Tests use a scripted fake orchestrator and a fake agy-bridge MCP server, so they cost nothing and need no API key.

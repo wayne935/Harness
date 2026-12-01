@@ -1,0 +1,112 @@
+"""Level 1, task-level recursion: Propose -> Probe -> Compose.
+
+    solve(goal, depth):
+        proposal = Propose(goal)
+        if proposal is atomic:
+            repeat up to max_attempts:
+                output = executor runs proposal.instructions        (Probe)
+                check  = orchestrator checks output vs criteria
+                if passed: return output
+                else: executor gets the feedback as a follow-up
+        else (split):
+            results = [solve(sub, depth + 1) for sub in subgoals]  (recursion)
+            return Compose(goal, results)
+
+Every step is written to the Store, which is what the dashboard will show.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .config import Settings
+from .executor import Executor
+from .orchestrator import Orchestrator
+from .store import Store
+
+
+@dataclass
+class NodeResult:
+    goal: str
+    result: str
+    passed: bool
+
+
+class Harness:
+    def __init__(self, settings: Settings, store: Store, orchestrator: Orchestrator, executor: Executor):
+        self.s = settings
+        self.store = store
+        self.orch = orchestrator
+        self.exec = executor
+
+    async def run_task(self, goal: str, cwd: str | None = None) -> tuple[str, NodeResult]:
+        task_id = self.store.create_task(goal, cwd)
+        self.store.log(task_id, None, "harness", "task_start", {"goal": goal, "cwd": cwd})
+        try:
+            res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd)
+        except Exception as e:
+            self.store.log(task_id, None, "harness", "error", {"error": f"{type(e).__name__}: {e}"})
+            self.store.finish_task(task_id, "failed", str(e))
+            raise
+        self.store.finish_task(task_id, "succeeded" if res.passed else "failed", res.result)
+        self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
+        return task_id, res
+
+    async def _solve(self, task_id, parent_id, goal, context, depth, cwd) -> NodeResult:
+        node = self.store.create_node(task_id, parent_id, depth, goal)
+        log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
+
+        # --- Propose -----------------------------------------------------------
+        proposal = await self.orch.propose(goal, context, depth, self.s.max_depth, self.s.max_subtasks)
+        self.store.set_node_kind(node, proposal.kind)
+        log("orchestrator", "propose", proposal.model_dump())
+
+        if proposal.kind == "atomic":
+            res = await self._probe(task_id, node, goal, proposal, cwd)
+        else:
+            # --- Recurse into sub-goals, then Compose ---------------------------
+            children: list[NodeResult] = []
+            for sub in proposal.subgoals:
+                sibling_notes = "\n".join(
+                    f"- {c.goal}: {'passed' if c.passed else 'FAILED'} - {c.result[:500]}" for c in children
+                )
+                sub_context = f"Parent goal: {goal}\nApproach: {proposal.approach}\n" + (
+                    f"Earlier sub-goal results:\n{sibling_notes}" if children else ""
+                )
+                children.append(await self._solve(task_id, node, sub, sub_context, depth + 1, cwd))
+
+            comp = await self.orch.compose(goal, [(c.goal, c.result, c.passed) for c in children])
+            log("orchestrator", "compose", comp.model_dump())
+            res = NodeResult(goal, comp.result, comp.passed)
+
+        self.store.finish_node(node, "succeeded" if res.passed else "failed", res.result)
+        return res
+
+    async def _probe(self, task_id, node, goal, proposal, cwd) -> NodeResult:
+        log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
+        session_id = None
+        last_summary = ""
+        last_feedback = ""
+        for attempt in range(1, self.s.max_attempts + 1):
+            if attempt == 1 or not session_id:
+                prompt = proposal.instructions
+                if attempt > 1:
+                    prompt += f"\n\nA previous attempt fell short. Feedback:\n{last_feedback}"
+                log("harness", "probe_send", {"attempt": attempt, "prompt": prompt})
+                out = await self.exec.run(prompt, cwd)
+            else:
+                log("harness", "probe_send", {"attempt": attempt, "follow_up": last_feedback})
+                out = await self.exec.follow_up(session_id, last_feedback, cwd)
+            session_id = out.session_id or session_id
+            log("executor", "probe_result", {
+                "attempt": attempt, "output": out.output, "session_id": session_id, "is_error": out.is_error,
+            })
+
+            check = await self.orch.check(goal, proposal, out.output)
+            log("orchestrator", "check", {"attempt": attempt, **check.model_dump()})
+            if check.passed:
+                return NodeResult(goal, check.summary or out.output, True)
+            last_feedback = check.feedback or "The result did not meet the success criteria. Try again."
+            last_summary = check.summary or out.output
+
+        return NodeResult(goal, last_summary, False)

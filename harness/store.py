@@ -1,0 +1,134 @@
+"""SQLite event log. Every step of every task is recorded here.
+
+The dashboard (step 2) reads this, and the learning loop (step 3) mines it.
+
+Tables:
+  tasks  - one row per top-level task you give the harness
+  nodes  - the Propose/Probe/Compose tree; each node is one goal at some depth
+  events - an append-only timeline of everything that happened, per node
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    goal TEXT NOT NULL,
+    cwd TEXT,
+    status TEXT NOT NULL,          -- running | succeeded | failed
+    result TEXT,
+    created_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE TABLE IF NOT EXISTS nodes (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    parent_id TEXT REFERENCES nodes(id),
+    depth INTEGER NOT NULL,
+    goal TEXT NOT NULL,
+    kind TEXT,                     -- atomic | split
+    status TEXT NOT NULL,          -- running | succeeded | failed
+    result TEXT,
+    created_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    node_id TEXT REFERENCES nodes(id),
+    ts REAL NOT NULL,
+    actor TEXT NOT NULL,           -- orchestrator | executor | harness
+    phase TEXT NOT NULL,           -- propose | probe | check | compose | error | ...
+    payload TEXT NOT NULL          -- JSON
+);
+CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_nodes_task ON nodes(task_id);
+"""
+
+
+def _id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+class Store:
+    def __init__(self, path: Path | str = "harness.db"):
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+        self.conn.commit()
+
+    # --- tasks -------------------------------------------------------------
+    def create_task(self, goal: str, cwd: str | None) -> str:
+        tid = _id()
+        self.conn.execute(
+            "INSERT INTO tasks (id, goal, cwd, status, created_at) VALUES (?, ?, ?, 'running', ?)",
+            (tid, goal, cwd, time.time()),
+        )
+        self.conn.commit()
+        return tid
+
+    def finish_task(self, task_id: str, status: str, result: str | None) -> None:
+        self.conn.execute(
+            "UPDATE tasks SET status = ?, result = ?, finished_at = ? WHERE id = ?",
+            (status, result, time.time(), task_id),
+        )
+        self.conn.commit()
+
+    # --- nodes -------------------------------------------------------------
+    def create_node(self, task_id: str, parent_id: str | None, depth: int, goal: str) -> str:
+        nid = _id()
+        self.conn.execute(
+            "INSERT INTO nodes (id, task_id, parent_id, depth, goal, status, created_at)"
+            " VALUES (?, ?, ?, ?, ?, 'running', ?)",
+            (nid, task_id, parent_id, depth, goal, time.time()),
+        )
+        self.conn.commit()
+        return nid
+
+    def set_node_kind(self, node_id: str, kind: str) -> None:
+        self.conn.execute("UPDATE nodes SET kind = ? WHERE id = ?", (kind, node_id))
+        self.conn.commit()
+
+    def finish_node(self, node_id: str, status: str, result: str | None) -> None:
+        self.conn.execute(
+            "UPDATE nodes SET status = ?, result = ?, finished_at = ? WHERE id = ?",
+            (status, result, time.time(), node_id),
+        )
+        self.conn.commit()
+
+    # --- events ------------------------------------------------------------
+    def log(self, task_id: str, node_id: str | None, actor: str, phase: str, payload: Any) -> None:
+        self.conn.execute(
+            "INSERT INTO events (task_id, node_id, ts, actor, phase, payload) VALUES (?, ?, ?, ?, ?, ?)",
+            (task_id, node_id, time.time(), actor, phase, json.dumps(payload, ensure_ascii=False, default=str)),
+        )
+        self.conn.commit()
+
+    # --- reads (used by the CLI now, the dashboard later) -------------------
+    def task(self, task_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def tasks(self, limit: int = 50) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    def nodes(self, task_id: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM nodes WHERE task_id = ? ORDER BY created_at", (task_id,))
+        return [dict(r) for r in rows]
+
+    def events(self, task_id: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id", (task_id,))
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["payload"] = json.loads(d["payload"])
+            out.append(d)
+        return out

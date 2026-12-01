@@ -1,0 +1,88 @@
+import asyncio
+import sys
+from pathlib import Path
+
+from harness.config import Settings
+from harness.executor import AgyBridgeExecutor, MockExecutor
+from harness.loop import Harness
+from harness.orchestrator import Check, Composition, Proposal
+from harness.store import Store
+
+
+class ScriptedOrchestrator:
+    """Fake Claude: splits the root goal once, then marks leaves atomic."""
+
+    def __init__(self, check_results: list[bool]):
+        self.check_results = list(check_results)
+
+    async def propose(self, goal, context, depth, max_depth, max_subtasks):
+        if depth == 0 and goal.startswith("SPLIT"):
+            return Proposal(approach="two parts", kind="split", instructions="",
+                            success_criteria=["both parts"], subgoals=["part A", "part B"])
+        return Proposal(approach="just do it", kind="atomic", instructions=f"do {goal}",
+                        success_criteria=["it is done"], subgoals=[])
+
+    async def check(self, goal, proposal, output):
+        ok = self.check_results.pop(0) if self.check_results else True
+        return Check(passed=ok, summary=f"summary of {goal}", feedback="" if ok else "fix it")
+
+    async def compose(self, goal, children):
+        return Composition(passed=all(ok for _, _, ok in children),
+                           result=" + ".join(r for _, r, _ in children), gaps="")
+
+
+def make(tmp_path, checks, **kw):
+    s = Settings(db_path=tmp_path / "h.db", **kw)
+    store = Store(s.db_path)
+    ex = MockExecutor()
+    return Harness(s, store, ScriptedOrchestrator(checks), ex), store, ex
+
+
+def test_atomic_task_passes_first_try(tmp_path):
+    h, store, ex = make(tmp_path, [True])
+    task_id, res = asyncio.run(h.run_task("write hello.py"))
+    assert res.passed
+    assert store.task(task_id)["status"] == "succeeded"
+    phases = [e["phase"] for e in store.events(task_id)]
+    assert phases == ["task_start", "propose", "probe_send", "probe_result", "check", "task_end"]
+
+
+def test_retry_uses_follow_up_then_passes(tmp_path):
+    h, store, ex = make(tmp_path, [False, True])
+    _, res = asyncio.run(h.run_task("write hello.py"))
+    assert res.passed
+    assert [c[0] for c in ex.calls] == ["run", "follow_up"]
+    assert ex.calls[1][1] == "fix it"
+
+
+def test_gives_up_after_max_attempts(tmp_path):
+    h, store, ex = make(tmp_path, [False, False, False], max_attempts=3)
+    task_id, res = asyncio.run(h.run_task("impossible"))
+    assert not res.passed
+    assert len(ex.calls) == 3
+    assert store.task(task_id)["status"] == "failed"
+
+
+def test_split_recurses_and_composes(tmp_path):
+    h, store, ex = make(tmp_path, [True, True])
+    task_id, res = asyncio.run(h.run_task("SPLIT build app"))
+    assert res.passed
+    nodes = store.nodes(task_id)
+    assert [(n["depth"], n["kind"]) for n in nodes] == [(0, "split"), (1, "atomic"), (1, "atomic")]
+    assert nodes[1]["parent_id"] == nodes[0]["id"]
+    assert res.result == "summary of part A + summary of part B"
+
+
+def test_agy_bridge_executor_over_real_mcp_stdio():
+    server = str(Path(__file__).with_name("fake_agy_bridge.py"))
+
+    async def go():
+        async with AgyBridgeExecutor([sys.executable, server]) as ex:
+            first = await ex.run("make a file", cwd="/tmp")
+            second = await ex.follow_up(first.session_id, "and test it", cwd="/tmp")
+            return first, second
+
+    first, second = asyncio.run(go())
+    assert "did: make a file" in first.output
+    assert first.session_id == "sess-123"
+    assert "followed up on sess-123: and test it" in second.output
