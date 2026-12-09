@@ -1,0 +1,15 @@
+id = "python-concurrency"
+category = "research"
+title = "Explain Python concurrency choices"
+goal = """Write answer.md in the working directory: a short guide (300-600 words) for a Python developer on
+choosing between threading, multiprocessing and asyncio. Cover what the GIL is and how it affects each,
+which kind of workload (CPU-bound vs I/O-bound) suits each, and give one concrete example use case for each."""
+
+[grade]
+files = ["answer.md"]
+file = "answer.md"
+contains = ["GIL", "asyncio", "multiprocessing", "thread"]
+rubric = """1. Correctly explains the GIL (only one thread runs Python bytecode at a time in CPython).
+2. Says threads/asyncio suit I/O-bound work and multiprocessing suits CPU-bound work.
+3. Gives a concrete, plausible example use case for each of the three.
+4. Roughly 300-600 words and nothing factually wrong."""

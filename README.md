@@ -21,7 +21,7 @@ Every step is written to a local SQLite log (`harness.db`): tasks, the tree of g
 1. ✅ Core loop: Propose → Probe → Compose, with SQLite event log
 2. ✅ Local dashboard: FastAPI + a page at `localhost` showing each task as a live tree and timeline
 3. ✅ Learning loop: Reflect → Update, lessons fed into future Propose steps
-4. Practice tasks + scorecard to show the team improving
+4. ✅ Practice tasks + scorecard to show the team improving
 
 ## Setup
 
@@ -52,6 +52,8 @@ harness run "Create word_count.py that counts words in a file, with a pytest tes
 harness list              # recent tasks
 harness show <task_id>    # the Propose/Probe/Compose tree with checks and executor output
 harness lessons [--all]   # the team's playbook
+harness practice run      # a graded practice round (add --only fizzbuzz,fix-median)
+harness practice report   # the scorecard across rounds
 harness serve             # dashboard at http://127.0.0.1:8765
 ```
 
@@ -72,6 +74,34 @@ It refreshes every second while a task is running, including tasks started with 
 
 The server only listens on `127.0.0.1`. Because starting a task gives an agent shell access, the start endpoint also refuses requests from other websites and non-local hostnames.
 
+## Practice rounds and the scorecard
+
+Practice rounds answer the question "is the team actually getting better?".
+
+- A **suite** is a folder of TOML files, one task each. The built-in one (`harness/practice_suite/`) has 3 coding tasks (build FizzBuzz, fix a median bug, unicode word counter) and 2 research tasks (Python concurrency guide, SQLite WAL vs rollback journal). Use your own with `--suite path/`.
+- Each task runs in a **fresh folder** under `.harness/workspaces/<round>/<task>/`, seeded with the task's setup files.
+- It is graded **objectively**, separately from Claude's own checks: a command such as `pytest` must exit 0, required files must exist, an answer file must mention key terms, and for research a separate Claude call grades the answer against a rubric.
+- The **grade feeds the learning loop**. The reflection sees `OBJECTIVE GRADE: FAIL (team thought: pass)`, so overconfident checking becomes a lesson, and recalled lessons are scored on the real outcome.
+- The **scorecard** (`harness practice report`, or the dashboard's Scorecard page) shows pass rate, executor runs per task, and "overconfident" counts per round, plus a task-by-round grid. Start a round from the dashboard too.
+
+A suite task looks like this:
+
+```toml
+id = "fix-median"
+category = "coding"
+title = "Find and fix a bug"
+goal = "The tests in tests/ are failing. Fix stats.py so all tests pass."
+
+[grade]
+command = "{python} -m pytest -q"   # {python} = the harness's own interpreter
+
+[files]
+"stats.py" = '''...'''
+"tests/test_stats.py" = '''...'''
+```
+
+![Scorecard](docs/scorecard.png)
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -85,6 +115,8 @@ The server only listens on `127.0.0.1`. Because starting a task gives an agent s
 | `AGY_MODEL` | — | Optional Antigravity model override |
 | `HARNESS_LEARN` | `1` | Reflect and update the playbook after each task (`0` to turn off) |
 | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
+| `HARNESS_WORKSPACES` | `.harness/workspaces` | Where practice rounds create task folders |
+| `HARNESS_GRADE_TIMEOUT` | `300` | Seconds a practice grading command may run |
 | `HARNESS_DB` | `harness.db` | Where the event log lives |
 
 ## Code map
@@ -93,6 +125,8 @@ The server only listens on `127.0.0.1`. Because starting a task gives an agent s
 |---|---|
 | `harness/loop.py` | The recursive Propose → Probe → Compose loop |
 | `harness/learning.py` | Recall, trace building, Reflect → Update, lesson scoring |
+| `harness/practice.py` | Practice suites, objective grading, rounds, scorecard |
+| `harness/practice_suite/` | Built-in practice tasks |
 | `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects |
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/store.py` | SQLite schema and read/write helpers |

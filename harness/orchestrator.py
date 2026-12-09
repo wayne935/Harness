@@ -58,6 +58,11 @@ class Reflection(BaseModel):
     ops: list[LessonOp] = Field(description="Edits to the playbook. Empty if nothing new was learned.")
 
 
+class Grade(BaseModel):
+    passed: bool = Field(description="True only if the answer meets every point of the rubric.")
+    notes: str = Field(description="Which rubric points were met or missed, briefly.")
+
+
 # --- interface the loop depends on (lets tests swap in a fake) ---------------
 class Orchestrator(Protocol):
     async def propose(self, goal: str, context: str, depth: int, max_depth: int, max_subtasks: int, lessons: str = "") -> Proposal: ...
@@ -154,6 +159,17 @@ class ClaudeOrchestrator:
             "- revise: an existing lesson that was partly wrong or too vague; give the improved text.\n"
             "- retire: an existing lesson that misled the team.\n"
             "Lessons must be short, specific, actionable instructions. Do not add a lesson that duplicates "
-            "one already in the playbook; reinforce or revise it instead. No ops is a fine answer."
+            "one already in the playbook; reinforce or revise it instead. No ops is a fine answer.\n"
+            "If the trace has an OBJECTIVE GRADE, trust it over the team's own checks. If the team thought "
+            "it passed but the grade says FAIL, the checks were too lenient: that is worth a lesson."
         )
         return await self._ask(prompt, Reflection)
+
+    async def grade(self, goal: str, rubric: str, answer: str) -> Grade:
+        """Used by practice tasks whose result is prose (research), judged against a rubric."""
+        prompt = (
+            f"You are grading a practice task, independently of the team that did it.\n\nTASK:\n{goal}\n\n"
+            f"RUBRIC:\n{rubric}\n\nANSWER:\n{answer[:30000]}\n\n"
+            "Pass only if every rubric point is clearly met. Be strict and specific."
+        )
+        return await self._ask(prompt, Grade)

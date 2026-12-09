@@ -45,7 +45,11 @@ class Harness:
         self.orch = orchestrator
         self.exec = executor
 
-    async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None) -> tuple[str, NodeResult]:
+    async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None,
+                       grader=None) -> tuple[str, NodeResult]:
+        """Solve a goal. `grader`, if given, is an async fn(task_id, result) -> (passed, notes)
+        that checks the work objectively (tests, files). Its verdict, not Claude's, decides the
+        task's status and is what the learning loop learns from."""
         # The dashboard creates the task row first so it can return the id right away.
         task_id = task_id or self.store.create_task(goal, cwd)
         self.store.log(task_id, None, "harness", "task_start", {"goal": goal, "cwd": cwd})
@@ -55,6 +59,14 @@ class Harness:
             self.store.log(task_id, None, "harness", "error", {"error": f"{type(e).__name__}: {e}"})
             self.store.finish_task(task_id, "failed", str(e))
             raise
+        self_passed = res.passed
+        if grader is not None:
+            try:
+                passed, notes = await grader(task_id, res)
+            except Exception as e:
+                passed, notes = False, f"grader crashed: {type(e).__name__}: {e}"
+            self.store.log(task_id, None, "harness", "grade", {"passed": passed, "self_passed": self_passed, "notes": notes})
+            res = NodeResult(res.goal, res.result, passed)
         self.store.finish_task(task_id, "succeeded" if res.passed else "failed", res.result)
         self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
         await self.learn(task_id, res.passed)
