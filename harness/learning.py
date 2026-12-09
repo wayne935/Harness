@@ -97,6 +97,9 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
                          + (f" | gaps: {p['gaps']}" if p["gaps"] else ""))
         elif ph == "error":
             lines.append(f"{ind}ERROR: {p['error']}")
+        elif ph == "grade":
+            lines.append(f"OBJECTIVE GRADE: {'PASS' if p['passed'] else 'FAIL'} (team thought: "
+                         f"{'pass' if p['self_passed'] else 'fail'}) - {p['notes'][:1500]}")
     text = "\n".join(lines)
     if len(text) > max_chars:
         text = text[: max_chars // 2] + "\n…(trace shortened)…\n" + text[-max_chars // 2 :]

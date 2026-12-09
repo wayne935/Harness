@@ -1,0 +1,29 @@
+id = "fizzbuzz"
+category = "coding"
+title = "FizzBuzz module with a CLI"
+goal = """Create fizzbuzz.py in the working directory with a function fizzbuzz(n: int) -> list[str] that
+returns the FizzBuzz sequence for 1..n ("Fizz" for multiples of 3, "Buzz" for multiples of 5,
+"FizzBuzz" for both, otherwise the number as a string). Running `python fizzbuzz.py 15` must print
+one item per line. The tests in tests/ must pass; do not edit them."""
+
+[grade]
+command = "{python} -m pytest -q"
+files = ["fizzbuzz.py"]
+
+[files]
+"tests/test_fizzbuzz.py" = '''
+import subprocess, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fizzbuzz import fizzbuzz
+
+def test_values():
+    assert fizzbuzz(5) == ["1", "2", "Fizz", "4", "Buzz"]
+    assert fizzbuzz(15)[-1] == "FizzBuzz"
+    assert fizzbuzz(0) == []
+
+def test_cli():
+    out = subprocess.run([sys.executable, "fizzbuzz.py", "15"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parents[1]).stdout.split()
+    assert len(out) == 15 and out[14] == "FizzBuzz"
+'''

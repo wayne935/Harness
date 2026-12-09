@@ -71,6 +71,27 @@ CREATE TABLE IF NOT EXISTS lesson_history (
     action TEXT NOT NULL,          -- add | reinforce | revise | retire | restore | used
     detail TEXT
 );
+-- Step 4: practice rounds and their objective results
+CREATE TABLE IF NOT EXISTS practice_rounds (
+    id TEXT PRIMARY KEY,
+    label TEXT,
+    status TEXT NOT NULL,          -- running | finished
+    lessons_active INTEGER NOT NULL,  -- size of the playbook when the round started
+    started_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE TABLE IF NOT EXISTS practice_results (
+    round_id TEXT NOT NULL REFERENCES practice_rounds(id),
+    practice_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    task_id TEXT,
+    passed INTEGER NOT NULL,       -- objective grade
+    self_passed INTEGER,           -- what the team itself concluded
+    runs INTEGER NOT NULL,         -- executor runs used
+    seconds REAL NOT NULL,
+    notes TEXT,
+    PRIMARY KEY (round_id, practice_id)
+);
 CREATE TABLE IF NOT EXISTS task_lessons (
     task_id TEXT NOT NULL,
     lesson_id TEXT NOT NULL,
@@ -220,3 +241,35 @@ class Store:
             (lesson_id, task_id, time.time(), action, detail),
         )
         self.conn.commit()
+
+    # --- practice rounds (step 4) ---------------------------------------------
+    def create_round(self, label: str) -> str:
+        rid = _id()
+        n = self.conn.execute("SELECT COUNT(*) FROM lessons WHERE status = 'active'").fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO practice_rounds (id, label, status, lessons_active, started_at) VALUES (?, ?, 'running', ?, ?)",
+            (rid, label, n, time.time()),
+        )
+        self.conn.commit()
+        return rid
+
+    def finish_round(self, round_id: str) -> None:
+        self.conn.execute("UPDATE practice_rounds SET status = 'finished', finished_at = ? WHERE id = ?",
+                          (time.time(), round_id))
+        self.conn.commit()
+
+    def add_result(self, round_id: str, practice_id: str, category: str, task_id: str | None, passed: bool,
+                   self_passed: bool | None, runs: int, seconds: float, notes: str) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO practice_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (round_id, practice_id, category, task_id, int(passed),
+             None if self_passed is None else int(self_passed), runs, seconds, notes),
+        )
+        self.conn.commit()
+
+    def rounds(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM practice_rounds ORDER BY started_at")]
+
+    def round_results(self, round_id: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM practice_results WHERE round_id = ? ORDER BY practice_id", (round_id,))
+        return [dict(r) for r in rows]

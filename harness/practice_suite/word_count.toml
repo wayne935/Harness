@@ -1,0 +1,33 @@
+id = "word-count-unicode"
+category = "coding"
+title = "Word counter that handles unicode"
+goal = """Create wc.py in the working directory with a function count_words(path) -> dict[str, int] that
+counts words (case-insensitive, punctuation stripped) in a UTF-8 text file, and a CLI where
+`python wc.py FILE` prints the 3 most common words as `word count` lines. sample.txt is provided.
+The tests in tests/ must pass; do not edit them."""
+
+[grade]
+command = "{python} -m pytest -q"
+files = ["wc.py"]
+
+[files]
+"sample.txt" = '''Café, café! The café is open.
+Naïve users love the café. THE END.
+咖啡 咖啡
+'''
+"tests/test_wc.py" = '''
+import subprocess, sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from wc import count_words
+
+def test_counts():
+    c = count_words(ROOT / "sample.txt")
+    assert c["café"] == 4 and c["the"] == 3 and c["naïve"] == 1 and c["咖啡"] == 2
+
+def test_cli():
+    out = subprocess.run([sys.executable, "wc.py", "sample.txt"], capture_output=True, cwd=ROOT).stdout.decode("utf-8")
+    lines = [l.split() for l in out.strip().splitlines()]
+    assert lines[0] == ["café", "4"] and lines[1] == ["the", "3"] and len(lines) == 3
+'''

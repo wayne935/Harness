@@ -9,6 +9,7 @@ dependencies = [
     "pydantic>=2.0",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "pytest>=8",  # practice tasks grade coding work with pytest
 ]
 
 [project.optional-dependencies]
@@ -25,4 +26,4 @@ build-backend = "setuptools.build_meta"
 include = ["harness*"]
 
 [tool.setuptools.package-data]
-harness = ["static/*"]
+harness = ["static/*", "practice_suite/*.toml"]

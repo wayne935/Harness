@@ -29,6 +29,9 @@ class Settings:
 
     # Where the event log lives
     db_path: Path = Path("harness.db")
+    # Practice rounds get a fresh folder per task here
+    workspace_root: Path = Path(".harness/workspaces")
+    grade_timeout: int = 300    # seconds for a practice task's grading command
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -44,4 +47,6 @@ class Settings:
         s.agy_command = shlex.split(cmd) if cmd else []
         s.agy_model = os.environ.get("AGY_MODEL") or None
         s.db_path = Path(os.environ.get("HARNESS_DB", s.db_path))
+        s.workspace_root = Path(os.environ.get("HARNESS_WORKSPACES", s.workspace_root))
+        s.grade_timeout = int(os.environ.get("HARNESS_GRADE_TIMEOUT", s.grade_timeout))
         return s

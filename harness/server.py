@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import learning
+from . import learning, practice
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import Harness
@@ -32,6 +32,12 @@ from .store import Store
 
 STATIC = Path(__file__).with_name("static")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "testserver"}
+
+
+class NewRound(BaseModel):
+    mock: bool = False
+    only: list[str] | None = None
+    label: str = ""
 
 
 class NewTask(BaseModel):
@@ -51,6 +57,7 @@ def create_app(
     app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None)
     app.state.store = store
     app.state.running: set[asyncio.Task] = set()
+    app.state.round_task = None
 
     # All endpoints are async so every DB call runs on the event loop thread
     # (the Store shares one sqlite connection).
@@ -104,6 +111,39 @@ def create_app(
         store.update_lesson(lesson_id, None, action, "by hand on the dashboard",
                             status="retired" if action == "retire" else "active")
         return store.lesson(lesson_id)
+
+    @app.get("/api/scorecard")
+    async def get_scorecard():
+        card = practice.scorecard(store)
+        card["suite"] = [{"id": t.id, "title": t.title, "category": t.category} for t in practice.load_suite()]
+        card["running"] = any(r["status"] == "running" for r in card["rounds"]) and app.state.round_task is not None \
+            and not app.state.round_task.done()
+        return card
+
+    @app.post("/api/practice", status_code=202)
+    async def start_round(body: NewRound, request: Request):
+        _guard_local(request)
+        if app.state.round_task is not None and not app.state.round_task.done():
+            raise HTTPException(409, "A practice round is already running")
+        if not body.mock and not settings.agy_command:
+            raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set. Tick 'mock executor' or set it and restart.")
+        try:
+            tasks = practice.load_suite(None, body.only or None)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        round_id = store.create_round(body.label)
+        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+
+        async def run():
+            try:
+                async with executor:
+                    await practice.run_round(settings, store, make_orch, executor, tasks, round_id=round_id)
+            except Exception:
+                store.finish_round(round_id)
+                raise
+
+        app.state.round_task = asyncio.create_task(run())
+        return {"round_id": round_id}
 
     @app.post("/api/tasks", status_code=202)
     async def start_task(body: NewTask, request: Request):

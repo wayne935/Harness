@@ -11,7 +11,7 @@ from test_loop import ScriptedOrchestrator
 
 @pytest.fixture
 def client(tmp_path):
-    s = Settings(db_path=tmp_path / "h.db")
+    s = Settings(db_path=tmp_path / "h.db", workspace_root=tmp_path / "ws")
     app = create_app(s, Store(s.db_path), orchestrator_factory=lambda: ScriptedOrchestrator([False, True, True]))
     with TestClient(app) as c:
         yield c
@@ -82,3 +82,21 @@ def test_lessons_api_list_and_curate(client):
     assert client.post(f"/api/lessons/{lid}/restore", json={}).json()["status"] == "active"
     assert client.post(f"/api/lessons/{lid}/delete", json={}).status_code == 404
     assert client.post(f"/api/lessons/{lid}/retire", json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_practice_round_from_dashboard(client, tmp_path, monkeypatch):
+    import harness.server as srv
+    monkeypatch.setattr(client.app.state, "round_task", None)
+    r = client.post("/api/practice", json={"mock": True, "only": ["fizzbuzz"]})
+    assert r.status_code == 202, r.text
+    assert client.post("/api/practice", json={"mock": True}).status_code in (202, 409)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        card = client.get("/api/scorecard").json()
+        if card["rounds"] and card["rounds"][0]["status"] == "finished":
+            break
+        time.sleep(0.1)
+    rnd = card["rounds"][0]
+    assert rnd["n"] == 1 and rnd["passed"] == 0  # mock executor writes nothing, so the grader fails it
+    assert {t["id"] for t in card["suite"]} >= {"fizzbuzz", "fix-median"}
+    assert client.post("/api/practice", json={"mock": True, "only": ["nope"]}).status_code in (400, 409)

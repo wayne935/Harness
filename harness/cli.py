@@ -5,6 +5,8 @@
     harness show <task_id>              # print the Propose/Probe/Compose tree
     harness list                        # recent tasks
     harness lessons [--all]             # the team's playbook (Level 2 learning)
+    harness practice run [--only a,b]   # step 4: a graded practice round
+    harness practice report             # scorecard across rounds
     harness serve [--port 8765]         # local dashboard at http://127.0.0.1:8765
 """
 
@@ -75,6 +77,25 @@ def _lessons(args, settings: Settings) -> int:
     return 0
 
 
+async def _practice_run(args, settings: Settings) -> int:
+    from .practice import format_report, load_suite, run_round, scorecard
+
+    tasks = load_suite(args.suite, args.only.split(",") if args.only else None)
+    store = Store(settings.db_path)
+    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+    print(f"Practice round: {len(tasks)} tasks. Workspaces under {settings.workspace_root}/")
+
+    def progress(t, passed, runs):
+        print(f"  {'PASS' if passed else 'FAIL'}  {t.id}  ({runs} executor run{'s' if runs != 1 else ''})")
+
+    async with executor:
+        await run_round(settings, store, lambda: ClaudeOrchestrator(settings), executor, tasks,
+                        label=args.label or "", on_progress=progress)
+    print()
+    print(format_report(scorecard(store)))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="harness", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -87,6 +108,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list recent tasks")
     ls = sub.add_parser("lessons", help="show the playbook of lessons")
     ls.add_argument("--all", action="store_true", help="include retired lessons")
+    pr = sub.add_parser("practice", help="graded practice rounds and the scorecard")
+    prs = pr.add_subparsers(dest="pcmd", required=True)
+    prr = prs.add_parser("run", help="run a practice round")
+    prr.add_argument("--only", help="comma-separated task ids")
+    prr.add_argument("--suite", help="folder of practice .toml files (default: built-in suite)")
+    prr.add_argument("--label", help="a note for this round, e.g. 'after prompt change'")
+    prr.add_argument("--mock", action="store_true", help="fake the executor (tasks will fail; tests the plumbing)")
+    prs.add_parser("report", help="print the scorecard")
     v = sub.add_parser("serve", help="open the local dashboard")
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--host", default="127.0.0.1", help="keep this on localhost unless you know why")
@@ -99,6 +128,13 @@ def main(argv: list[str] | None = None) -> int:
         from .server import serve
 
         serve(args.host, args.port)
+        return 0
+    if args.cmd == "practice":
+        if args.pcmd == "run":
+            return asyncio.run(_practice_run(args, settings))
+        from .practice import format_report, scorecard
+
+        print(format_report(scorecard(Store(settings.db_path))))
         return 0
     if args.cmd == "lessons":
         return _lessons(args, settings)

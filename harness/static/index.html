@@ -95,11 +95,24 @@ nav button.on { background: var(--bg); color: var(--ink); font-weight: 600; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; min-width: 120px; }
 .stat b { display: block; font-size: 22px; }
 .stat span { color: var(--muted); font-size: 12px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart text { fill: var(--muted); font-size: 11px; }
+.matrix { width: 100%; border-collapse: collapse; font-size: 13px; }
+.matrix th, .matrix td { padding: 6px 8px; border-top: 1px solid var(--line); text-align: center; white-space: nowrap; }
+.matrix th:first-child, .matrix td:first-child { text-align: left; white-space: normal; }
+.matrix td.ok { color: var(--ok); font-weight: 600; }
+.matrix td.bad { color: var(--bad); font-weight: 600; }
+.scroll { overflow-x: auto; }
+.runbar .hint { margin: 0; }
+.runbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+.delta.up { color: var(--ok); } .delta.down { color: var(--bad); }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--run); animation: p 1.2s infinite; }
 @keyframes p { 50% { opacity: .3; } }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  .tasks { max-height: 40vh; overflow-y: auto; }
   .cols { grid-template-columns: 1fr; }
   main, aside { padding: 16px; }
   .cfg { margin-left: 0; }
@@ -109,7 +122,7 @@ nav button.on { background: var(--bg); color: var(--ink); font-weight: 600; }
 <body>
 <header>
   <h1>Harness</h1>
-  <nav><button id="nav-tasks" class="on">Tasks</button><button id="nav-lessons">Lessons</button></nav>
+  <nav><button id="nav-tasks" class="on">Tasks</button><button id="nav-lessons">Lessons</button><button id="nav-score">Scorecard</button></nav>
   <div class="legend">
     <span class="chip claude">● Claude · orchestrator</span>
     <span class="chip agy">● Antigravity · executor</span>
@@ -138,6 +151,7 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const ACTOR = { orchestrator: ["claude", "Claude"], executor: ["agy", "Antigravity"], harness: ["", "harness"] };
 const STATUS = { succeeded: "ok", failed: "bad", running: "run", active: "ok" };
 
+let scoreRunning = false;
 let selected = null, view = null, nodeFilter = null, timer = null, page = "tasks";
 
 function statusChip(s) {
@@ -177,16 +191,18 @@ function show(which) {
   page = which;
   $("#nav-tasks").classList.toggle("on", which === "tasks");
   $("#nav-lessons").classList.toggle("on", which === "lessons");
-  if (which === "lessons") location.hash = "lessons";
+  $("#nav-score").classList.toggle("on", which === "scorecard");
+  if (which === "lessons" || which === "scorecard") location.hash = which;
   else if (selected) location.hash = "task=" + selected;
   if (which === "tasks" && !selected) $("#main").replaceChildren(el("div", "empty", "Pick a task, or start one on the left."));
   refresh();
 }
 $("#nav-tasks").onclick = () => show("tasks");
 $("#nav-lessons").onclick = () => show("lessons");
+$("#nav-score").onclick = () => show("scorecard");
 
 function select(id) {
-  page = "tasks"; $("#nav-tasks").classList.add("on"); $("#nav-lessons").classList.remove("on");
+  page = "tasks"; $("#nav-tasks").classList.add("on"); $("#nav-lessons").classList.remove("on"); $("#nav-score").classList.remove("on");
   if (selected !== id) { selected = id; view = { events: [], lastId: 0 }; nodeFilter = null; location.hash = "task=" + id; }
   refresh();
 }
@@ -196,6 +212,7 @@ async function refresh() {
   try {
     await loadTasks();
     if (page === "lessons") { await renderLessons(); }
+    else if (page === "scorecard") { await renderScorecard(); }
     else if (selected) {
       const d = await api(`/api/tasks/${selected}?after=${view.lastId}`);
       view.task = d.task; view.nodes = d.nodes;
@@ -206,7 +223,7 @@ async function refresh() {
   } catch (e) { console.error(e); }
   const last = view && view.events.length ? view.events[view.events.length - 1].phase : null;
   const busy = view && view.task && (view.task.status === "running" || last === "task_end" || last === "reflect");
-  timer = setTimeout(refresh, busy && page === "tasks" ? 1000 : 4000);
+  timer = setTimeout(refresh, (busy && page === "tasks") || (page === "scorecard" && scoreRunning) ? 1500 : 4000);
 }
 
 function render() {
@@ -302,6 +319,9 @@ function eventRow(e) {
       detail = p.ops.map((o) => `${o.action}${o.lesson_id ? " " + o.lesson_id : ""}: ${o.text || ""}${o.reason ? "\n  why: " + o.reason : ""}`).join("\n\n") || null;
       break;
     }
+    case "grade": label = `objective grade · ${p.passed ? "pass" : "fail"}`; bad = !p.passed;
+      text = p.passed === p.self_passed ? "Agrees with the team's own check." : (p.passed ? "Team thought it failed, but it passed." : "Team thought it passed, but it failed.");
+      detail = p.notes; break;
     case "auto_retire": label = "auto-retired lessons"; text = p.lessons.join(", "); bad = true; break;
     default: detail = JSON.stringify(p, null, 2);
   }
@@ -359,6 +379,93 @@ async function renderLessons() {
   main.append(list);
 }
 
+// ---- scorecard (step 4) ------------------------------------------------------
+const SVG = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, text) { const e = document.createElementNS(SVG, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; }
+
+function barChart(title, values, { max, fmt, color }) {
+  const card = el("div", "card chart"); card.append(el("h2", "", title));
+  const W = 360, H = 170, L = 34, B = 22, T = 10, n = Math.max(values.length, 1), bw = Math.min(40, (W - L - 10) / n - 6);
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title });
+  for (const f of [0, 0.5, 1]) {
+    const y = T + (H - T - B) * (1 - f);
+    s.append(svg("line", { x1: L, x2: W - 6, y1: y, y2: y, stroke: "var(--line)" }), svg("text", { x: L - 6, y: y + 4, "text-anchor": "end" }, fmt(max * f)));
+  }
+  values.forEach((v, i) => {
+    const x = L + 8 + i * ((W - L - 14) / n), h = v == null ? 0 : (H - T - B) * (v / max);
+    const r = svg("rect", { x, y: H - B - h, width: bw, height: Math.max(h, 0), rx: 3, fill: color });
+    r.append(svg("title", {}, `Round ${i + 1}: ${v == null ? "–" : fmt(v)}`));
+    s.append(r, svg("text", { x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, String(i + 1)));
+  });
+  card.append(s);
+  return card;
+}
+
+async function renderScorecard() {
+  const card = await api("/api/scorecard");
+  scoreRunning = card.running;
+  const main = $("#main"); main.replaceChildren();
+  main.append(el("h2", "", "Scorecard"), el("p", "hint", "Each practice round runs the same tasks in fresh folders and grades them objectively (tests, files, and an independent rubric check). Rerun rounds as the playbook grows to see whether the team improves."));
+
+  const bar = el("div", "runbar");
+  const btn = el("button", "", card.running ? "Round running…" : "Run practice round");
+  btn.disabled = card.running;
+  const mockLbl = el("label", "check"); const mock = el("input"); mock.type = "checkbox"; mock.checked = $("#mock").checked; mockLbl.append(mock, document.createTextNode(" Mock executor"));
+  const err = el("span", "err");
+  btn.onclick = async () => {
+    btn.disabled = true; err.textContent = "";
+    try { await api("/api/practice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mock: mock.checked }) }); scoreRunning = true; refresh(); }
+    catch (e) { err.textContent = e.message; btn.disabled = false; }
+  };
+  bar.append(btn, mockLbl, el("span", "hint", `${card.suite.length} tasks in the suite`), err);
+  if (card.running) { const p = el("span", "chip run"); p.append(el("span", "pulse"), document.createTextNode("running")); bar.append(p); }
+  main.append(bar);
+
+  const rounds = card.rounds.filter((r) => r.n);
+  if (!rounds.length) { main.append(el("div", "empty", "No practice rounds yet.")); return; }
+
+  const last = rounds[rounds.length - 1], prev = rounds[rounds.length - 2];
+  const stats = el("div", "stats");
+  const tile = (v, k, d, goodUp, unit = "", digits = 0) => {
+    const b = el("div", "stat"); b.append(el("b", "", v), el("span", "", k));
+    if (d != null && Math.abs(d) > 1e-9) { const up = d > 0; b.append(el("span", "delta " + (up === goodUp ? "up" : "down"), ` ${up ? "▲" : "▼"} ${Math.abs(d).toFixed(digits)}${unit}`)); }
+    return b;
+  };
+  stats.append(
+    tile(Math.round(last.pass_rate * 100) + "%", "pass rate, latest round", prev ? (last.pass_rate - prev.pass_rate) * 100 : null, true, " pts"),
+    tile(last.avg_runs.toFixed(1), "executor runs per task", prev ? last.avg_runs - prev.avg_runs : null, false, "", 1),
+    tile(String(last.overconfident), "overconfident (team said pass, grader said fail)", prev ? last.overconfident - prev.overconfident : null, false),
+    tile(String(last.lessons_active), "lessons in playbook at start", null, true),
+  );
+  main.append(stats);
+
+  const charts = el("div", "charts");
+  charts.append(
+    barChart("Pass rate by round", rounds.map((r) => r.pass_rate), { max: 1, fmt: (v) => Math.round(v * 100) + "%", color: "var(--ok)" }),
+    barChart("Executor runs per task by round", rounds.map((r) => r.avg_runs), { max: Math.max(1, ...rounds.map((r) => r.avg_runs)), fmt: (v) => v.toFixed(1), color: "var(--agy)" }),
+  );
+  main.append(charts);
+
+  const tc = el("div", "card"); tc.append(el("h2", "", "Results by task"));
+  const wrap = el("div", "scroll"), t = el("table", "matrix");
+  const hr = el("tr"); hr.append(el("th", "", "Task"));
+  rounds.forEach((r, i) => { const th = el("th", "", `#${i + 1}`); th.title = (r.label ? r.label + " · " : "") + new Date(r.started_at * 1000).toLocaleString(); hr.append(th); });
+  t.append(hr);
+  const titles = Object.fromEntries(card.suite.map((x) => [x.id, x.title]));
+  for (const pid of card.practice_ids) {
+    const tr = el("tr"); tr.append(el("td", "", titles[pid] || pid));
+    for (const r of rounds) {
+      const x = r.results.find((y) => y.practice_id === pid);
+      const td = el("td", x ? (x.passed ? "ok" : "bad") : "", x ? (x.passed ? "✓" : "✗") + ` ${x.runs}` : "–");
+      if (x) { td.title = x.notes || ""; if (x.task_id) { td.style.cursor = "pointer"; td.onclick = () => select(x.task_id); } }
+      tr.append(td);
+    }
+    t.append(tr);
+  }
+  wrap.append(t); tc.append(wrap, el("p", "hint", "✓/✗ is the objective grade; the number is executor runs used. Click a cell to open that task."));
+  main.append(tc);
+}
+
 // ---- new task -------------------------------------------------------------
 $("#newtask").onsubmit = async (ev) => {
   ev.preventDefault();
@@ -383,7 +490,7 @@ $("#newtask").onsubmit = async (ev) => {
     if (!c.agy_configured) $("#mock").checked = true;
   } catch (e) { console.error(e); }
   const m = location.hash.match(/task=(\w+)/);
-  if (m) select(m[1]); else if (location.hash === "#lessons") show("lessons"); else refresh();
+  if (m) select(m[1]); else if (location.hash === "#lessons") show("lessons"); else if (location.hash === "#scorecard") show("scorecard"); else refresh();
 })();
 </script>
 </body>

@@ -1,0 +1,16 @@
+id = "sqlite-wal"
+category = "research"
+title = "Compare SQLite journal modes"
+goal = """Write answer.md in the working directory comparing SQLite's WAL mode with the default rollback
+journal (DELETE) mode: how each works, how they differ for concurrent readers and writers, and when you
+would pick each. End with a one-line recommendation for a local app where one process writes and a web
+dashboard reads at the same time. 200-500 words."""
+
+[grade]
+files = ["answer.md"]
+file = "answer.md"
+contains = ["WAL", "reader", "writer", "checkpoint"]
+rubric = """1. Explains that rollback journal copies original pages to a journal file and WAL appends changes to a separate -wal file.
+2. States that in WAL readers do not block the writer and the writer does not block readers (still one writer at a time).
+3. Mentions checkpointing in WAL mode.
+4. Recommends WAL for the one-writer, dashboard-reader scenario."""
