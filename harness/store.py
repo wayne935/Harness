@@ -49,6 +49,33 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT NOT NULL          -- JSON
 );
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, id);
+
+-- Level 2 (Reflect -> Update): the team's playbook of lessons
+CREATE TABLE IF NOT EXISTS lessons (
+    id TEXT PRIMARY KEY,
+    text TEXT NOT NULL,            -- the actionable rule
+    applies_when TEXT NOT NULL,    -- situations / keywords where it helps
+    status TEXT NOT NULL,          -- active | retired
+    uses INTEGER NOT NULL DEFAULT 0,     -- tasks where it was recalled
+    wins INTEGER NOT NULL DEFAULT 0,     -- ...and the task succeeded
+    reinforced INTEGER NOT NULL DEFAULT 0,  -- times a reflection confirmed it
+    source_task_id TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lesson_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id TEXT NOT NULL REFERENCES lessons(id),
+    task_id TEXT,
+    ts REAL NOT NULL,
+    action TEXT NOT NULL,          -- add | reinforce | revise | retire | restore | used
+    detail TEXT
+);
+CREATE TABLE IF NOT EXISTS task_lessons (
+    task_id TEXT NOT NULL,
+    lesson_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, lesson_id)
+);
 CREATE INDEX IF NOT EXISTS idx_nodes_task ON nodes(task_id);
 """
 
@@ -145,3 +172,51 @@ class Store:
             d["payload"] = json.loads(d["payload"])
             out.append(d)
         return out
+
+    # --- lessons (Level 2) ---------------------------------------------------
+    def add_lesson(self, text: str, applies_when: str, task_id: str | None, reason: str = "") -> str:
+        lid = _id()
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO lessons (id, text, applies_when, status, source_task_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, 'active', ?, ?, ?)",
+            (lid, text, applies_when, task_id, now, now),
+        )
+        self._history(lid, task_id, "add", reason)
+        return lid
+
+    def lesson(self, lesson_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
+        return dict(row) if row else None
+
+    def lessons(self, status: str | None = None) -> list[dict]:
+        q = "SELECT * FROM lessons" + (" WHERE status = ?" if status else "") + " ORDER BY updated_at DESC"
+        return [dict(r) for r in self.conn.execute(q, (status,) if status else ())]
+
+    def update_lesson(self, lesson_id: str, task_id: str | None, action: str, reason: str = "", **fields) -> None:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        self.conn.execute(
+            f"UPDATE lessons SET {sets + ', ' if sets else ''}updated_at = ? WHERE id = ?",
+            (*fields.values(), time.time(), lesson_id),
+        )
+        self._history(lesson_id, task_id, action, reason)
+
+    def record_lesson_use(self, task_id: str, lesson_id: str) -> bool:
+        """Remember that a lesson was recalled for a task. Returns False if already recorded."""
+        cur = self.conn.execute("INSERT OR IGNORE INTO task_lessons VALUES (?, ?)", (task_id, lesson_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def task_lesson_ids(self, task_id: str) -> list[str]:
+        return [r[0] for r in self.conn.execute("SELECT lesson_id FROM task_lessons WHERE task_id = ?", (task_id,))]
+
+    def lesson_history(self, lesson_id: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM lesson_history WHERE lesson_id = ? ORDER BY id", (lesson_id,))
+        return [dict(r) for r in rows]
+
+    def _history(self, lesson_id: str, task_id: str | None, action: str, detail: str) -> None:
+        self.conn.execute(
+            "INSERT INTO lesson_history (lesson_id, task_id, ts, action, detail) VALUES (?, ?, ?, ?, ?)",
+            (lesson_id, task_id, time.time(), action, detail),
+        )
+        self.conn.commit()

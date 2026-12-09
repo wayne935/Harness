@@ -19,6 +19,10 @@ class Settings:
     max_attempts: int = 3       # probe retries per atomic step before giving up
     max_subtasks: int = 5       # cap on sub-goals per split
 
+    # Level 2 learning loop
+    learn: bool = True          # reflect and update the playbook after each task
+    recall_limit: int = 8       # max lessons shown to Claude per Propose
+
     # Executor (Antigravity via agy-bridge MCP server, launched over stdio)
     agy_command: list[str] = field(default_factory=list)
     agy_model: str | None = None
@@ -34,6 +38,8 @@ class Settings:
         s.max_depth = int(os.environ.get("HARNESS_MAX_DEPTH", s.max_depth))
         s.max_attempts = int(os.environ.get("HARNESS_MAX_ATTEMPTS", s.max_attempts))
         s.max_subtasks = int(os.environ.get("HARNESS_MAX_SUBTASKS", s.max_subtasks))
+        s.learn = os.environ.get("HARNESS_LEARN", "1").lower() not in ("0", "false", "no", "off")
+        s.recall_limit = int(os.environ.get("HARNESS_RECALL_LIMIT", s.recall_limit))
         cmd = os.environ.get("AGY_BRIDGE_COMMAND", "")
         s.agy_command = shlex.split(cmd) if cmd else []
         s.agy_model = os.environ.get("AGY_MODEL") or None

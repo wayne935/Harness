@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from . import learning
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import Harness
@@ -66,6 +67,7 @@ def create_app(
             "max_depth": settings.max_depth,
             "max_attempts": settings.max_attempts,
             "agy_configured": bool(settings.agy_command),
+            "learn": settings.learn,
             "db_path": str(settings.db_path),
         }
 
@@ -79,6 +81,29 @@ def create_app(
         if not task:
             raise HTTPException(404, "No such task")
         return {"task": task, "nodes": store.nodes(task_id), "events": store.events(task_id, after)}
+
+    @app.get("/api/lessons")
+    async def list_lessons():
+        out = []
+        for les in store.lessons():
+            les["win_rate"] = learning.win_rate(les)
+            les["history"] = store.lesson_history(les["id"])
+            out.append(les)
+        # active first, then by how proven they are
+        out.sort(key=lambda x: (x["status"] != "active", -x["uses"], -x["win_rate"]))
+        return out
+
+    @app.post("/api/lessons/{lesson_id}/{action}")
+    async def curate_lesson(lesson_id: str, action: str, request: Request):
+        """Let a person retire or restore a lesson by hand."""
+        _guard_local(request)
+        if action not in ("retire", "restore"):
+            raise HTTPException(404, "Unknown action")
+        if not store.lesson(lesson_id):
+            raise HTTPException(404, "No such lesson")
+        store.update_lesson(lesson_id, None, action, "by hand on the dashboard",
+                            status="retired" if action == "retire" else "active")
+        return store.lesson(lesson_id)
 
     @app.post("/api/tasks", status_code=202)
     async def start_task(body: NewTask, request: Request):

@@ -8,15 +8,19 @@ It follows a two-level recursion:
   - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
   - **Probe:** Antigravity attempts an atomic goal through the agy-bridge MCP server. Claude checks the output against success criteria and, if it falls short, sends targeted feedback as a follow-up in the same Antigravity session. Up to `HARNESS_MAX_ATTEMPTS` tries.
   - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
-- **Level 2, cross-task recursion: Reflect → Update** (step 3, not built yet)
+- **Level 2, cross-task recursion: Reflect → Update** (built, step 3)
+  - **Recall:** before every Propose, the most relevant lessons from the playbook are handed to Claude, who passes the useful ones on to Antigravity.
+  - **Reflect:** after a task finishes, Claude reads a compact trace of it (proposals, executor output, failed checks, retries) and notes what went well and what went wrong.
+  - **Update:** in the same step Claude edits the playbook: *add* new lessons (max 3 per task), *reinforce* ones that proved right, *revise* ones that were half right, *retire* ones that misled.
+  - A scoreboard sits on top of Claude's judgement: each recalled lesson counts a use, and a win if the task succeeded. Lessons with a success rate under 30% after 4 uses are retired automatically. You can also retire or restore any lesson by hand.
 
-Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard and the learning loop (step 3) are built on top of it.
+Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard and the learning loop are built on top of it.
 
 ## Roadmap
 
 1. ✅ Core loop: Propose → Probe → Compose, with SQLite event log
 2. ✅ Local dashboard: FastAPI + a page at `localhost` showing each task as a live tree and timeline
-3. Learning loop: Reflect → Update, lessons fed into future Propose steps
+3. ✅ Learning loop: Reflect → Update, lessons fed into future Propose steps
 4. Practice tasks + scorecard to show the team improving
 
 ## Setup
@@ -47,6 +51,7 @@ harness run "Create word_count.py that counts words in a file, with a pytest tes
 
 harness list              # recent tasks
 harness show <task_id>    # the Propose/Probe/Compose tree with checks and executor output
+harness lessons [--all]   # the team's playbook
 harness serve             # dashboard at http://127.0.0.1:8765
 ```
 
@@ -59,6 +64,9 @@ harness serve             # dashboard at http://127.0.0.1:8765
 - **The goal tree:** every Propose → Probe → Compose node, whether Claude split it or ran it atomically, how many Antigravity runs it took, and whether it passed.
 - **The timeline:** every step in order, colour-coded by who did it (Claude, Antigravity, or the harness), with the full prompts, outputs and check feedback behind "details". Click a goal in the tree to see only its steps.
 - **A form to start a new task**, with an option to fake the executor.
+- **The Lessons page:** the playbook, with how often each lesson was used, its success rate, how often reflections reinforced it, and its full history (added, used, revised, retired) linked back to tasks. Retire or restore lessons by hand.
+
+![Lessons](docs/lessons.png)
 
 It refreshes every second while a task is running, including tasks started with `harness run` in a terminal, since both use the same `harness.db`. Run them from the same folder, or set `HARNESS_DB`.
 
@@ -75,6 +83,8 @@ The server only listens on `127.0.0.1`. Because starting a task gives an agent s
 | `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
 | `AGY_BRIDGE_COMMAND` | — | Command that starts the agy-bridge MCP server (stdio) |
 | `AGY_MODEL` | — | Optional Antigravity model override |
+| `HARNESS_LEARN` | `1` | Reflect and update the playbook after each task (`0` to turn off) |
+| `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
 | `HARNESS_DB` | `harness.db` | Where the event log lives |
 
 ## Code map
@@ -82,6 +92,7 @@ The server only listens on `127.0.0.1`. Because starting a task gives an agent s
 | File | What it does |
 |---|---|
 | `harness/loop.py` | The recursive Propose → Probe → Compose loop |
+| `harness/learning.py` | Recall, trace building, Reflect → Update, lesson scoring |
 | `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects |
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/store.py` | SQLite schema and read/write helpers |

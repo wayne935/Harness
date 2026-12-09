@@ -4,6 +4,7 @@
     harness run "..." --mock            # no Antigravity needed; executor is faked
     harness show <task_id>              # print the Propose/Probe/Compose tree
     harness list                        # recent tasks
+    harness lessons [--all]             # the team's playbook (Level 2 learning)
     harness serve [--port 8765]         # local dashboard at http://127.0.0.1:8765
 """
 
@@ -61,6 +62,19 @@ def _list(args, settings: Settings) -> int:
     return 0
 
 
+def _lessons(args, settings: Settings) -> int:
+    from .learning import win_rate
+
+    lessons = Store(settings.db_path).lessons(None if args.all else "active")
+    if not lessons:
+        print("No lessons yet. They appear after the first task finishes.")
+    for les in lessons:
+        tag = "" if les["status"] == "active" else " [retired]"
+        print(f"{les['id']}  used {les['uses']:>2}x  success {round(win_rate(les) * 100):>3}%{tag}\n"
+              f"    {les['text']}\n    when: {les['applies_when']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="harness", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -71,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("show", help="show a task's trace")
     s.add_argument("task_id")
     sub.add_parser("list", help="list recent tasks")
+    ls = sub.add_parser("lessons", help="show the playbook of lessons")
+    ls.add_argument("--all", action="store_true", help="include retired lessons")
     v = sub.add_parser("serve", help="open the local dashboard")
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--host", default="127.0.0.1", help="keep this on localhost unless you know why")
@@ -84,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
 
         serve(args.host, args.port)
         return 0
+    if args.cmd == "lessons":
+        return _lessons(args, settings)
     if args.cmd == "show":
         return _show(args, settings)
     return _list(args, settings)

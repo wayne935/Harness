@@ -43,11 +43,27 @@ class Composition(BaseModel):
     gaps: str = Field(description="What is still missing, if anything. Else empty.")
 
 
+class LessonOp(BaseModel):
+    action: Literal["add", "reinforce", "revise", "retire"]
+    lesson_id: str = Field(description="Id of an existing lesson for reinforce/revise/retire. Empty string for add.")
+    text: str = Field(description="For add/revise: the lesson as one actionable instruction. Else empty.")
+    applies_when: str = Field(description="For add/revise: the kinds of tasks or situations where it applies. Else empty.")
+    reason: str = Field(description="The evidence from this task, in one sentence.")
+
+
+class Reflection(BaseModel):
+    summary: str = Field(description="What happened in this task, in two or three sentences.")
+    went_well: list[str] = Field(description="Things that worked and are worth repeating.")
+    went_wrong: list[str] = Field(description="Mistakes, wasted attempts, or bad splits.")
+    ops: list[LessonOp] = Field(description="Edits to the playbook. Empty if nothing new was learned.")
+
+
 # --- interface the loop depends on (lets tests swap in a fake) ---------------
 class Orchestrator(Protocol):
-    async def propose(self, goal: str, context: str, depth: int, max_depth: int, max_subtasks: int) -> Proposal: ...
+    async def propose(self, goal: str, context: str, depth: int, max_depth: int, max_subtasks: int, lessons: str = "") -> Proposal: ...
     async def check(self, goal: str, proposal: Proposal, output: str) -> Check: ...
     async def compose(self, goal: str, children: list[tuple[str, str, bool]]) -> Composition: ...
+    async def reflect(self, trace: str, lessons: str) -> Reflection: ...
 
 
 SYSTEM = """You are the orchestrator of a two-agent team. You plan and judge; an executor \
@@ -85,11 +101,12 @@ class ClaudeOrchestrator:
             raise RuntimeError("Claude's answer was cut off (max_tokens)")
         return response.parsed_output
 
-    async def propose(self, goal, context, depth, max_depth, max_subtasks) -> Proposal:
+    async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons="") -> Proposal:
         can_split = depth < max_depth
         prompt = (
             f"GOAL:\n{goal}\n\n"
             + (f"CONTEXT (parent goal and earlier sibling results):\n{context}\n\n" if context else "")
+            + (f"LESSONS FROM PAST TASKS (apply the ones that fit; pass relevant ones on in executor instructions):\n{lessons}\n\n" if lessons else "")
             + f"Depth {depth} of max {max_depth}. "
             + (
                 f"You may split into at most {max_subtasks} sub-goals."
@@ -125,3 +142,18 @@ class ClaudeOrchestrator:
             "Combine these into the result for the parent goal, and judge whether it is achieved."
         )
         return await self._ask(prompt, Composition)
+
+    async def reflect(self, trace, lessons) -> Reflection:
+        prompt = (
+            f"A task just finished. Here is its trace:\n\n{trace}\n\n"
+            f"CURRENT PLAYBOOK (lessons that may be relevant):\n{lessons or '(empty)'}\n\n"
+            "Reflect on how the team did, then update the playbook so the next task goes better.\n"
+            "- add: a new lesson, only if this task taught something reusable beyond this one goal "
+            "(about planning, splitting, instructing the executor, checking, or the environment). Max 3.\n"
+            "- reinforce: an existing lesson this task confirmed.\n"
+            "- revise: an existing lesson that was partly wrong or too vague; give the improved text.\n"
+            "- retire: an existing lesson that misled the team.\n"
+            "Lessons must be short, specific, actionable instructions. Do not add a lesson that duplicates "
+            "one already in the playbook; reinforce or revise it instead. No ops is a fine answer."
+        )
+        return await self._ask(prompt, Reflection)
