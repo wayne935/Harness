@@ -1,18 +1,52 @@
-"""Settings, read from environment variables so nothing secret lives in the repo."""
+"""Settings.
+
+Read from `harness.toml` in the current folder (or the file named by
+HARNESS_CONFIG), then overridden by environment variables. Nothing secret
+lives here: Claude and Antigravity each use their own login.
+
+Example harness.toml (see README):
+
+    backend = "claude-code"                 # use your Claude subscription via Claude Code
+    agy_bridge_command = ["node", "C:\\\\Users\\\\me\\\\agy-bridge\\\\index.js"]
+"""
 
 from __future__ import annotations
 
 import os
 import shlex
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def split_command(cmd: str | list[str]) -> list[str]:
+    """Accept a list (best, no quoting issues) or a command-line string.
+
+    Windows paths have backslashes, which POSIX-style splitting would eat,
+    so on Windows we split the Windows way and strip surrounding quotes.
+    """
+    if isinstance(cmd, list):
+        return [str(c) for c in cmd]
+    if not cmd.strip():
+        return []
+    if os.name == "nt":
+        return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t for t in shlex.split(cmd, posix=False)]
+    return shlex.split(cmd)
+
+
+def _bool(v) -> bool:
+    return v if isinstance(v, bool) else str(v).strip().lower() not in ("0", "false", "no", "off", "")
 
 
 @dataclass
 class Settings:
     # Orchestrator (Claude)
+    backend: str = "claude-code"  # "claude-code": your Claude subscription via the Claude Code CLI
+                                  # "api": the Anthropic API with ANTHROPIC_API_KEY (pay per token)
     model: str = "claude-opus-5-5"
     effort: str = "high"  # low | medium | high | xhigh | max
+    claude_command: list[str] = field(default_factory=lambda: ["claude"])
+    claude_timeout: int = 900   # seconds per Claude call in claude-code mode
 
     # Level 1 recursion limits
     max_depth: int = 2          # how many times a goal may be split into sub-goals
@@ -26,6 +60,7 @@ class Settings:
     # Executor (Antigravity via agy-bridge MCP server, launched over stdio)
     agy_command: list[str] = field(default_factory=list)
     agy_model: str | None = None
+    agy_timeout: int = 1800     # seconds per Antigravity run
 
     # Where the event log lives
     db_path: Path = Path("harness.db")
@@ -33,20 +68,41 @@ class Settings:
     workspace_root: Path = Path(".harness/workspaces")
     grade_timeout: int = 300    # seconds for a practice task's grading command
 
+    config_file: Path | None = None  # which harness.toml was loaded, if any
+
+    # (setting name, env var, toml key, converter)
+    _FIELDS = [
+        ("backend", "HARNESS_BACKEND", "backend", str),
+        ("model", "HARNESS_MODEL", "model", str),
+        ("effort", "HARNESS_EFFORT", "effort", str),
+        ("claude_command", "CLAUDE_COMMAND", "claude_command", split_command),
+        ("claude_timeout", "HARNESS_CLAUDE_TIMEOUT", "claude_timeout", int),
+        ("max_depth", "HARNESS_MAX_DEPTH", "max_depth", int),
+        ("max_attempts", "HARNESS_MAX_ATTEMPTS", "max_attempts", int),
+        ("max_subtasks", "HARNESS_MAX_SUBTASKS", "max_subtasks", int),
+        ("learn", "HARNESS_LEARN", "learn", _bool),
+        ("recall_limit", "HARNESS_RECALL_LIMIT", "recall_limit", int),
+        ("agy_command", "AGY_BRIDGE_COMMAND", "agy_bridge_command", split_command),
+        ("agy_model", "AGY_MODEL", "agy_model", lambda v: str(v) or None),
+        ("agy_timeout", "AGY_TIMEOUT", "agy_timeout", int),
+        ("db_path", "HARNESS_DB", "db", Path),
+        ("workspace_root", "HARNESS_WORKSPACES", "workspaces", Path),
+        ("grade_timeout", "HARNESS_GRADE_TIMEOUT", "grade_timeout", int),
+    ]
+
     @classmethod
     def from_env(cls) -> "Settings":
         s = cls()
-        s.model = os.environ.get("HARNESS_MODEL", s.model)
-        s.effort = os.environ.get("HARNESS_EFFORT", s.effort)
-        s.max_depth = int(os.environ.get("HARNESS_MAX_DEPTH", s.max_depth))
-        s.max_attempts = int(os.environ.get("HARNESS_MAX_ATTEMPTS", s.max_attempts))
-        s.max_subtasks = int(os.environ.get("HARNESS_MAX_SUBTASKS", s.max_subtasks))
-        s.learn = os.environ.get("HARNESS_LEARN", "1").lower() not in ("0", "false", "no", "off")
-        s.recall_limit = int(os.environ.get("HARNESS_RECALL_LIMIT", s.recall_limit))
-        cmd = os.environ.get("AGY_BRIDGE_COMMAND", "")
-        s.agy_command = shlex.split(cmd) if cmd else []
-        s.agy_model = os.environ.get("AGY_MODEL") or None
-        s.db_path = Path(os.environ.get("HARNESS_DB", s.db_path))
-        s.workspace_root = Path(os.environ.get("HARNESS_WORKSPACES", s.workspace_root))
-        s.grade_timeout = int(os.environ.get("HARNESS_GRADE_TIMEOUT", s.grade_timeout))
+        path = Path(os.environ.get("HARNESS_CONFIG", "harness.toml"))
+        data = {}
+        if path.is_file():
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            s.config_file = path.resolve()
+        for attr, env, key, conv in cls._FIELDS:
+            if key in data:
+                setattr(s, attr, conv(data[key]))
+            if os.environ.get(env):
+                setattr(s, attr, conv(os.environ[env]))
+        if s.backend not in ("claude-code", "api"):
+            raise ValueError(f"backend must be 'claude-code' or 'api', not {s.backend!r}")
         return s

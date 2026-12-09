@@ -20,16 +20,16 @@ import sys
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import Harness
-from .orchestrator import ClaudeOrchestrator
+from .orchestrator import make_orchestrator
 from .store import Store
 
 
 async def _run(args, settings: Settings) -> int:
     store = Store(settings.db_path)
-    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
     cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else None
     async with executor:
-        harness = Harness(settings, store, ClaudeOrchestrator(settings), executor)
+        harness = Harness(settings, store, make_orchestrator(settings), executor)
         task_id, res = await harness.run_task(args.goal, cwd)
     print(f"\nTask {task_id}: {'PASSED' if res.passed else 'FAILED'}\n")
     print(res.result)
@@ -82,21 +82,89 @@ async def _practice_run(args, settings: Settings) -> int:
 
     tasks = load_suite(args.suite, args.only.split(",") if args.only else None)
     store = Store(settings.db_path)
-    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
     print(f"Practice round: {len(tasks)} tasks. Workspaces under {settings.workspace_root}/")
 
     def progress(t, passed, runs):
         print(f"  {'PASS' if passed else 'FAIL'}  {t.id}  ({runs} executor run{'s' if runs != 1 else ''})")
 
     async with executor:
-        await run_round(settings, store, lambda: ClaudeOrchestrator(settings), executor, tasks,
+        await run_round(settings, store, lambda: make_orchestrator(settings), executor, tasks,
                         label=args.label or "", on_progress=progress)
     print()
     print(format_report(scorecard(store)))
     return 0
 
 
+async def _doctor(args, settings: Settings) -> int:
+    """Check that Claude and Antigravity are reachable, with fixes for what isn't."""
+    import shutil
+    import subprocess
+
+    ok = True
+
+    def line(good, label, detail=""):
+        nonlocal ok
+        ok = ok and good is not False
+        mark = {True: "OK  ", False: "FAIL", None: "WARN"}[good]
+        print(f"[{mark}] {label}" + (f"\n       {detail}" if detail else ""))
+
+    print(f"Python {sys.version.split()[0]} on {sys.platform}")
+    line(True if settings.config_file else None, "config file",
+         str(settings.config_file) if settings.config_file else "no harness.toml here; using defaults and environment variables")
+    line(True, f"Claude backend: {settings.backend}, model {settings.model}, effort {settings.effort}")
+
+    if settings.backend == "claude-code":
+        exe = shutil.which(settings.claude_command[0])
+        line(bool(exe), "Claude Code CLI found", exe or "install Claude Code, then run `claude` once and log in with your Claude account")
+        if exe:
+            v = subprocess.run([exe, "--version"], capture_output=True, text=True)
+            line(v.returncode == 0, "Claude Code version", (v.stdout or v.stderr).strip())
+            if os.environ.get("ANTHROPIC_API_KEY"):
+                line(None, "ANTHROPIC_API_KEY is set",
+                     "the harness hides it from Claude Code so your subscription is used, but other tools may bill the API")
+            if not args.quick:
+                from pydantic import BaseModel
+
+                from .orchestrator import ClaudeCodeOrchestrator
+
+                class Pong(BaseModel):
+                    answer: int
+
+                try:
+                    pong = await ClaudeCodeOrchestrator(settings)._ask("What is 2 + 3? Answer in the JSON field 'answer'.", Pong)
+                    line(pong.answer == 5, "Claude answers through your subscription", f"2 + 3 = {pong.answer}")
+                except Exception as e:
+                    line(False, "Claude answers through your subscription",
+                         f"{e}\n       Run `claude` in a terminal and log in (/login), then try again.")
+    else:
+        line(bool(os.environ.get("ANTHROPIC_API_KEY")), "ANTHROPIC_API_KEY set", "needed for backend = 'api'")
+
+    if not settings.agy_command:
+        line(False, "agy-bridge command", "set agy_bridge_command in harness.toml (copy it from your MCP client config)")
+    else:
+        exe = shutil.which(settings.agy_command[0])
+        line(bool(exe), f"agy-bridge launcher found: {settings.agy_command[0]}", exe or "not on PATH; use the full path")
+        if exe:
+            try:
+                async with AgyBridgeExecutor(settings.agy_command, settings.agy_model) as ex:
+                    names = await asyncio.wait_for(ex.tool_names(), 60)
+                need = {"delegate", "follow_up"}
+                line(need <= set(names), "agy-bridge MCP server starts and offers delegate + follow_up",
+                     "tools: " + ", ".join(sorted(names)))
+            except Exception as e:
+                line(False, "agy-bridge MCP server starts", f"{type(e).__name__}: {e}")
+    print("\nAll good." if ok else "\nFix the FAIL lines above, then run `harness doctor` again.")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    # Windows consoles may not be UTF-8; never crash on printing a character.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(prog="harness", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run a task")
@@ -108,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list recent tasks")
     ls = sub.add_parser("lessons", help="show the playbook of lessons")
     ls.add_argument("--all", action="store_true", help="include retired lessons")
+    d = sub.add_parser("doctor", help="check that Claude and Antigravity are set up")
+    d.add_argument("--quick", action="store_true", help="skip the test call to Claude")
     pr = sub.add_parser("practice", help="graded practice rounds and the scorecard")
     prs = pr.add_subparsers(dest="pcmd", required=True)
     prr = prs.add_parser("run", help="run a practice round")
@@ -129,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
 
         serve(args.host, args.port)
         return 0
+    if args.cmd == "doctor":
+        return asyncio.run(_doctor(args, settings))
     if args.cmd == "practice":
         if args.pcmd == "run":
             return asyncio.run(_practice_run(args, settings))
