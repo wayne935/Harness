@@ -4,6 +4,7 @@
     harness run "..." --mock            # no Antigravity needed; executor is faked
     harness show <task_id>              # print the Propose/Probe/Compose tree
     harness list                        # recent tasks
+    harness serve [--port 8765]         # local dashboard at http://127.0.0.1:8765
 """
 
 from __future__ import annotations
@@ -70,11 +71,19 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("show", help="show a task's trace")
     s.add_argument("task_id")
     sub.add_parser("list", help="list recent tasks")
+    v = sub.add_parser("serve", help="open the local dashboard")
+    v.add_argument("--port", type=int, default=8765)
+    v.add_argument("--host", default="127.0.0.1", help="keep this on localhost unless you know why")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
     if args.cmd == "run":
         return asyncio.run(_run(args, settings))
+    if args.cmd == "serve":
+        from .server import serve
+
+        serve(args.host, args.port)
+        return 0
     if args.cmd == "show":
         return _show(args, settings)
     return _list(args, settings)

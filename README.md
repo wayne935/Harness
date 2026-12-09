@@ -10,12 +10,12 @@ It follows a two-level recursion:
   - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
 - **Level 2, cross-task recursion: Reflect → Update** (step 3, not built yet)
 
-Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard (step 2) and the learning loop (step 3) are built on top of it.
+Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard and the learning loop (step 3) are built on top of it.
 
 ## Roadmap
 
 1. ✅ Core loop: Propose → Probe → Compose, with SQLite event log
-2. Local dashboard: FastAPI + a page at `localhost` showing each task as a live tree/timeline
+2. ✅ Local dashboard: FastAPI + a page at `localhost` showing each task as a live tree and timeline
 3. Learning loop: Reflect → Update, lessons fed into future Propose steps
 4. Practice tasks + scorecard to show the team improving
 
@@ -47,7 +47,22 @@ harness run "Create word_count.py that counts words in a file, with a pytest tes
 
 harness list              # recent tasks
 harness show <task_id>    # the Propose/Probe/Compose tree with checks and executor output
+harness serve             # dashboard at http://127.0.0.1:8765
 ```
+
+## Dashboard
+
+![Dashboard](docs/dashboard.png)
+
+`harness serve` opens a local page that shows, for each task:
+
+- **The goal tree:** every Propose → Probe → Compose node, whether Claude split it or ran it atomically, how many Antigravity runs it took, and whether it passed.
+- **The timeline:** every step in order, colour-coded by who did it (Claude, Antigravity, or the harness), with the full prompts, outputs and check feedback behind "details". Click a goal in the tree to see only its steps.
+- **A form to start a new task**, with an option to fake the executor.
+
+It refreshes every second while a task is running, including tasks started with `harness run` in a terminal, since both use the same `harness.db`. Run them from the same folder, or set `HARNESS_DB`.
+
+The server only listens on `127.0.0.1`. Because starting a task gives an agent shell access, the start endpoint also refuses requests from other websites and non-local hostnames.
 
 ## Configuration
 
@@ -70,7 +85,9 @@ harness show <task_id>    # the Propose/Probe/Compose tree with checks and execu
 | `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects |
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/store.py` | SQLite schema and read/write helpers |
-| `harness/cli.py` | `harness run / list / show` |
+| `harness/server.py` | Dashboard API (FastAPI) |
+| `harness/static/index.html` | Dashboard page (plain HTML/JS, no build step) |
+| `harness/cli.py` | `harness run / list / show / serve` |
 
 ## Tests
 
