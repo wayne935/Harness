@@ -61,6 +61,9 @@ class Store:
     def __init__(self, path: Path | str = "harness.db"):
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        # WAL lets the dashboard read while a `harness run` in another process writes.
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
         self.conn.commit()
 
@@ -117,15 +120,25 @@ class Store:
         return dict(row) if row else None
 
     def tasks(self, limit: int = 50) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,))
+        rows = self.conn.execute(
+            """
+            SELECT t.*,
+                   (SELECT COUNT(*) FROM nodes n WHERE n.task_id = t.id) AS node_count,
+                   (SELECT COUNT(*) FROM events e WHERE e.task_id = t.id AND e.phase = 'probe_result') AS probe_count
+            FROM tasks t ORDER BY t.created_at DESC LIMIT ?
+            """,
+            (limit,),
+        )
         return [dict(r) for r in rows]
 
     def nodes(self, task_id: str) -> list[dict]:
         rows = self.conn.execute("SELECT * FROM nodes WHERE task_id = ? ORDER BY created_at", (task_id,))
         return [dict(r) for r in rows]
 
-    def events(self, task_id: str) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id", (task_id,))
+    def events(self, task_id: str, after_id: int = 0) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM events WHERE task_id = ? AND id > ? ORDER BY id", (task_id, after_id)
+        )
         out = []
         for r in rows:
             d = dict(r)

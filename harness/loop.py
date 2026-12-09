@@ -39,8 +39,9 @@ class Harness:
         self.orch = orchestrator
         self.exec = executor
 
-    async def run_task(self, goal: str, cwd: str | None = None) -> tuple[str, NodeResult]:
-        task_id = self.store.create_task(goal, cwd)
+    async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None) -> tuple[str, NodeResult]:
+        # The dashboard creates the task row first so it can return the id right away.
+        task_id = task_id or self.store.create_task(goal, cwd)
         self.store.log(task_id, None, "harness", "task_start", {"goal": goal, "cwd": cwd})
         try:
             res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd)

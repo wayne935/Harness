@@ -1,0 +1,130 @@
+"""Local dashboard: a small FastAPI app over the SQLite event log.
+
+    harness serve            # then open http://127.0.0.1:8765
+
+The page polls the API about once a second, so it shows tasks started from the
+page *and* tasks started with `harness run` in a terminal (both write to the
+same harness.db).
+
+Safety: the server only listens on localhost, and because a task gives an agent
+shell access, the "start a task" endpoint refuses requests from other websites
+(Origin check), from non-local hostnames (DNS-rebinding guard), and anything
+that isn't JSON (which forces a browser CORS preflight we never approve).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from .config import Settings
+from .executor import AgyBridgeExecutor, MockExecutor
+from .loop import Harness
+from .orchestrator import ClaudeOrchestrator, Orchestrator
+from .store import Store
+
+STATIC = Path(__file__).with_name("static")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "testserver"}
+
+
+class NewTask(BaseModel):
+    goal: str = Field(min_length=1)
+    cwd: str | None = None
+    mock: bool = False
+
+
+def create_app(
+    settings: Settings | None = None,
+    store: Store | None = None,
+    orchestrator_factory=None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    store = store or Store(settings.db_path)
+    make_orch = orchestrator_factory or (lambda: ClaudeOrchestrator(settings))
+    app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None)
+    app.state.store = store
+    app.state.running: set[asyncio.Task] = set()
+
+    # All endpoints are async so every DB call runs on the event loop thread
+    # (the Store shares one sqlite connection).
+
+    @app.get("/")
+    async def index():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/api/config")
+    async def config():
+        return {
+            "model": settings.model,
+            "effort": settings.effort,
+            "max_depth": settings.max_depth,
+            "max_attempts": settings.max_attempts,
+            "agy_configured": bool(settings.agy_command),
+            "db_path": str(settings.db_path),
+        }
+
+    @app.get("/api/tasks")
+    async def list_tasks(limit: int = 50):
+        return store.tasks(limit)
+
+    @app.get("/api/tasks/{task_id}")
+    async def get_task(task_id: str, after: int = 0):
+        task = store.task(task_id)
+        if not task:
+            raise HTTPException(404, "No such task")
+        return {"task": task, "nodes": store.nodes(task_id), "events": store.events(task_id, after)}
+
+    @app.post("/api/tasks", status_code=202)
+    async def start_task(body: NewTask, request: Request):
+        _guard_local(request)
+        if not body.mock and not settings.agy_command:
+            raise HTTPException(
+                400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached. Tick 'mock executor' or set it and restart."
+            )
+        cwd = os.path.abspath(os.path.expanduser(body.cwd)) if body.cwd else None
+        if cwd and not os.path.isdir(cwd):
+            raise HTTPException(400, f"Working directory does not exist: {cwd}")
+
+        task_id = store.create_task(body.goal, cwd)
+        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+
+        async def run():
+            try:
+                async with executor:
+                    harness = Harness(settings, store, make_orch(), executor)
+                    await harness.run_task(body.goal, cwd, task_id=task_id)
+            except Exception as e:  # run_task already logged it; this catches executor startup errors
+                if store.task(task_id)["status"] == "running":
+                    store.log(task_id, None, "harness", "error", {"error": f"{type(e).__name__}: {e}"})
+                    store.finish_task(task_id, "failed", str(e))
+
+        t = asyncio.create_task(run())
+        app.state.running.add(t)
+        t.add_done_callback(app.state.running.discard)
+        return {"task_id": task_id}
+
+    return app
+
+
+def _guard_local(request: Request) -> None:
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0]
+    if host not in LOCAL_HOSTS:
+        raise HTTPException(403, "Dashboard only accepts requests addressed to localhost")
+    origin = request.headers.get("origin")
+    if origin and (urlparse(origin).hostname or "") not in LOCAL_HOSTS:
+        raise HTTPException(403, "Cross-site request refused")
+    if not (request.headers.get("content-type") or "").startswith("application/json"):
+        raise HTTPException(415, "JSON required")
+
+
+def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
+    import uvicorn
+
+    print(f"Harness dashboard on http://{host}:{port}  (Ctrl+C to stop)")
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
