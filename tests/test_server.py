@@ -21,7 +21,8 @@ def wait_done(client, task_id, timeout=5):
     deadline = time.time() + timeout
     while time.time() < deadline:
         d = client.get(f"/api/tasks/{task_id}").json()
-        if d["task"]["status"] != "running":
+        # learning (reflect -> update) runs just after the task is marked finished
+        if d["task"]["status"] != "running" and d["events"] and d["events"][-1]["phase"] == "update":
             return d
         time.sleep(0.05)
     raise AssertionError("task did not finish")
@@ -42,12 +43,12 @@ def test_start_mock_task_and_read_it_back(client):
     assert d["task"]["status"] == "succeeded"
     assert [n["kind"] for n in d["nodes"]] == ["split", "atomic", "atomic"]
     phases = [e["phase"] for e in d["events"]]
-    assert phases[0] == "task_start" and phases[-1] == "task_end"
+    assert phases[0] == "task_start" and phases[-3:] == ["task_end", "reflect", "update"]
     assert phases.count("check") == 3  # first leaf failed once, then passed
 
     # incremental fetch returns only newer events
     last = d["events"][-2]["id"]
-    assert [e["phase"] for e in client.get(f"/api/tasks/{task_id}?after={last}").json()["events"]] == ["task_end"]
+    assert [e["phase"] for e in client.get(f"/api/tasks/{task_id}?after={last}").json()["events"]] == ["update"]
 
     listed = client.get("/api/tasks").json()
     assert listed[0]["id"] == task_id and listed[0]["probe_count"] == 3
@@ -69,3 +70,15 @@ def test_refuses_cross_site_and_non_local_requests(client):
 
 def test_unknown_task_404(client):
     assert client.get("/api/tasks/nope").status_code == 404
+
+
+def test_lessons_api_list_and_curate(client):
+    store = client.app.state.store
+    lid = store.add_lesson("Show test output", "python tests", None)
+    got = client.get("/api/lessons").json()
+    assert got[0]["id"] == lid and got[0]["win_rate"] == 0.5 and got[0]["history"][0]["action"] == "add"
+
+    assert client.post(f"/api/lessons/{lid}/retire", json={}).json()["status"] == "retired"
+    assert client.post(f"/api/lessons/{lid}/restore", json={}).json()["status"] == "active"
+    assert client.post(f"/api/lessons/{lid}/delete", json={}).status_code == 404
+    assert client.post(f"/api/lessons/{lid}/retire", json={}, headers={"Origin": "https://evil.example"}).status_code == 403

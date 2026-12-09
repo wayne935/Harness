@@ -5,17 +5,21 @@ from pathlib import Path
 from harness.config import Settings
 from harness.executor import AgyBridgeExecutor, MockExecutor
 from harness.loop import Harness
-from harness.orchestrator import Check, Composition, Proposal
+from harness.orchestrator import Check, Composition, LessonOp, Proposal, Reflection
 from harness.store import Store
 
 
 class ScriptedOrchestrator:
     """Fake Claude: splits the root goal once, then marks leaves atomic."""
 
-    def __init__(self, check_results: list[bool]):
+    def __init__(self, check_results: list[bool], reflections: list[list[LessonOp]] | None = None):
         self.check_results = list(check_results)
+        self.reflections = list(reflections or [])
+        self.seen_lessons: list[str] = []
+        self.reflect_inputs: list[tuple[str, str]] = []
 
-    async def propose(self, goal, context, depth, max_depth, max_subtasks):
+    async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons=""):
+        self.seen_lessons.append(lessons)
         if depth == 0 and goal.startswith("SPLIT"):
             return Proposal(approach="two parts", kind="split", instructions="",
                             success_criteria=["both parts"], subgoals=["part A", "part B"])
@@ -29,6 +33,11 @@ class ScriptedOrchestrator:
     async def compose(self, goal, children):
         return Composition(passed=all(ok for _, _, ok in children),
                            result=" + ".join(r for _, r, _ in children), gaps="")
+
+    async def reflect(self, trace, lessons):
+        self.reflect_inputs.append((trace, lessons))
+        ops = self.reflections.pop(0) if self.reflections else []
+        return Reflection(summary="reflected", went_well=[], went_wrong=[], ops=ops)
 
 
 def make(tmp_path, checks, **kw):
@@ -44,7 +53,7 @@ def test_atomic_task_passes_first_try(tmp_path):
     assert res.passed
     assert store.task(task_id)["status"] == "succeeded"
     phases = [e["phase"] for e in store.events(task_id)]
-    assert phases == ["task_start", "propose", "probe_send", "probe_result", "check", "task_end"]
+    assert phases == ["task_start", "propose", "probe_send", "probe_result", "check", "task_end", "reflect", "update"]
 
 
 def test_retry_uses_follow_up_then_passes(tmp_path):

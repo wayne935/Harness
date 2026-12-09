@@ -12,13 +12,19 @@
             results = [solve(sub, depth + 1) for sub in subgoals]  (recursion)
             return Compose(goal, results)
 
-Every step is written to the Store, which is what the dashboard will show.
+Level 2 (cross-task) wraps around it, see `learning.py`:
+    Recall  relevant lessons are handed to every Propose
+    Reflect after the task, Claude reviews the trace
+    Update  Claude edits the playbook of lessons
+
+Every step is written to the Store, which is what the dashboard shows.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import learning
 from .config import Settings
 from .executor import Executor
 from .orchestrator import Orchestrator
@@ -51,14 +57,49 @@ class Harness:
             raise
         self.store.finish_task(task_id, "succeeded" if res.passed else "failed", res.result)
         self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
+        await self.learn(task_id, res.passed)
         return task_id, res
+
+    async def learn(self, task_id: str, passed: bool) -> None:
+        """Level 2: score recalled lessons, then Reflect -> Update. Never fails the task."""
+        retired = learning.score_recalled(self.store, task_id, passed)
+        if retired:
+            self.store.log(task_id, None, "harness", "auto_retire", {"lessons": retired})
+        if not self.s.learn:
+            return
+        try:
+            task = self.store.task(task_id)
+            related = learning.recall(self.store, task["goal"], self.s.recall_limit * 2)
+            # also show lessons used on this task, so Claude can reinforce or retire them
+            used = [self.store.lesson(i) for i in self.store.task_lesson_ids(task_id)]
+            seen, pool = set(), []
+            for les in used + related:
+                if les and les["id"] not in seen and les["status"] == "active":
+                    seen.add(les["id"]); pool.append(les)
+            trace = learning.build_trace(self.store, task_id)
+            refl = await self.orch.reflect(trace, learning.format_lessons(pool))
+            self.store.log(task_id, None, "orchestrator", "reflect", refl.model_dump(exclude={"ops"}))
+            applied = learning.apply_updates(self.store, task_id, refl.ops)
+            self.store.log(task_id, None, "orchestrator", "update", {
+                "ops": [op.model_dump() for op in refl.ops], "applied": applied,
+            })
+        except Exception as e:
+            self.store.log(task_id, None, "harness", "error", {"error": f"learning failed: {type(e).__name__}: {e}"})
 
     async def _solve(self, task_id, parent_id, goal, context, depth, cwd) -> NodeResult:
         node = self.store.create_node(task_id, parent_id, depth, goal)
         log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
 
+        # --- Recall (Level 2 feeding Level 1) -----------------------------------
+        recalled = learning.recall(self.store, goal, self.s.recall_limit)
+        if recalled:
+            for les in recalled:
+                self.store.record_lesson_use(task_id, les["id"])
+            log("harness", "recall", {"lessons": [{"id": x["id"], "text": x["text"]} for x in recalled]})
+
         # --- Propose -----------------------------------------------------------
-        proposal = await self.orch.propose(goal, context, depth, self.s.max_depth, self.s.max_subtasks)
+        proposal = await self.orch.propose(goal, context, depth, self.s.max_depth, self.s.max_subtasks,
+                                           lessons=learning.format_lessons(recalled))
         self.store.set_node_kind(node, proposal.kind)
         log("orchestrator", "propose", proposal.model_dump())
 
