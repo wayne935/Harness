@@ -93,6 +93,11 @@ class AgyBridgeExecutor:
             return ExecResult(output=f"{type(e).__name__}: {e}", is_error=True)
         return _parse_tool_result(result)
 
+    async def tool_names(self) -> list[str]:
+        assert self.session, "use AgyBridgeExecutor as an async context manager"
+        result = await self.session.list_tools()
+        return [t.name for t in result.tools]
+
     async def run(self, prompt: str, cwd: str | None) -> ExecResult:
         args = {"prompt": prompt}
         if cwd:

@@ -27,7 +27,7 @@ from . import learning, practice
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import Harness
-from .orchestrator import ClaudeOrchestrator, Orchestrator
+from .orchestrator import Orchestrator, make_orchestrator
 from .store import Store
 
 STATIC = Path(__file__).with_name("static")
@@ -53,7 +53,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.db_path)
-    make_orch = orchestrator_factory or (lambda: ClaudeOrchestrator(settings))
+    make_orch = orchestrator_factory or (lambda: make_orchestrator(settings))
     app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None)
     app.state.store = store
     app.state.running: set[asyncio.Task] = set()
@@ -132,7 +132,7 @@ def create_app(
         except ValueError as e:
             raise HTTPException(400, str(e))
         round_id = store.create_round(body.label)
-        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
 
         async def run():
             try:
@@ -157,7 +157,7 @@ def create_app(
             raise HTTPException(400, f"Working directory does not exist: {cwd}")
 
         task_id = store.create_task(body.goal, cwd)
-        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model)
+        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
 
         async def run():
             try:
@@ -192,4 +192,10 @@ def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     import uvicorn
 
     print(f"Harness dashboard on http://{host}:{port}  (Ctrl+C to stop)")
-    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(create_app(), host=host, port=port, log_level="warning"))
+    # Run on asyncio's default loop. On Windows that is the Proactor loop, which can start
+    # subprocesses (Claude Code, agy-bridge); uvicorn.run() may switch to one that can't.
+    try:
+        asyncio.run(server.serve())
+    except KeyboardInterrupt:
+        pass

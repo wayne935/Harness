@@ -1,0 +1,33 @@
+# Copy this file to harness.toml (in the folder you run `harness` from) and edit it.
+#   Copy-Item harness.toml.example harness.toml
+# Environment variables, if set, override these values.
+# In TOML, Windows paths need doubled backslashes ("C:\\Users\\me") or single quotes ('C:\Users\me').
+
+# --- Claude, the orchestrator --------------------------------------------
+# "claude-code": uses your Claude subscription through the Claude Code CLI (run `claude` once and /login).
+# "api":         uses the Anthropic API with ANTHROPIC_API_KEY (billed per token).
+backend = "claude-code"
+model = "claude-opus-5-5"
+effort = "high"            # low, medium, high, xhigh, max. Lower is faster and uses less of your plan.
+# claude_command = ["claude"]   # full path if `claude` is not on PATH, e.g. ['C:\Users\me\.local\bin\claude.exe']
+# claude_timeout = 900          # seconds per Claude call
+
+# --- Antigravity, the executor (agy-bridge MCP server) --------------------
+# The same command and args your MCP client config uses to start agy-bridge, as a list.
+# Example (replace with yours):
+# agy_bridge_command = ["node", 'C:\Users\me\agy-bridge\dist\index.js']
+# agy_bridge_command = ["npx", "-y", "agy-bridge"]
+# agy_model = ""                # optional Antigravity model override
+# agy_timeout = 1800            # seconds one Antigravity run may take
+
+# --- The loop --------------------------------------------------------------
+# max_depth = 2
+# max_attempts = 3
+# max_subtasks = 5
+# learn = true
+# recall_limit = 8
+
+# --- Files -----------------------------------------------------------------
+# db = "harness.db"
+# workspaces = ".harness/workspaces"
+# grade_timeout = 300

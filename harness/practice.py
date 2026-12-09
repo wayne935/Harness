@@ -25,7 +25,9 @@ scorecard shows whether the team is getting better.
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
+import subprocess
 import sys
 import time
 import tomllib
@@ -86,7 +88,8 @@ async def grade(task: PracticeTask, ws: Path, orch, timeout: int) -> tuple[bool,
             notes.append(f"missing file: {rel}")
 
     if g.get("command"):
-        cmd = g["command"].replace("{python}", shlex.quote(sys.executable))
+        py = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
+        cmd = g["command"].replace("{python}", py)
         proc = await asyncio.create_subprocess_shell(
             cmd, cwd=ws, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
         )

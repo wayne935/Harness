@@ -23,24 +23,179 @@ Every step is written to a local SQLite log (`harness.db`): tasks, the tree of g
 3. ✅ Learning loop: Reflect → Update, lessons fed into future Propose steps
 4. ✅ Practice tasks + scorecard to show the team improving
 
-## Setup
+## Setup on Windows (Claude and Antigravity subscriptions)
 
-Requires Python 3.11+.
+This is the recommended setup: everything runs on your PC, Claude is used through your **Claude subscription** (Pro or Max) via the Claude Code CLI, and Antigravity through your **Antigravity subscription** via agy-bridge. No API key is needed.
 
-```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+All commands below are for **PowerShell**. Open it from the Start menu ("Windows PowerShell" or "Terminal"). You don't need admin rights.
+
+### 1. Install Python and Git
+
+Install **Python 3.11 or newer** (3.12 recommended) and **Git**:
+
+```powershell
+winget install -e --id Python.Python.3.12
+winget install -e --id Git.Git
+```
+
+Close and reopen PowerShell, then check:
+
+```powershell
+py -3.12 --version
+git --version
+```
+
+If `winget` isn't available, use the installers from python.org (tick "Add python.exe to PATH") and git-scm.com.
+
+### 2. Install Claude Code and log in with your subscription
+
+The harness talks to Claude through the Claude Code CLI, which uses your subscription login.
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+Close and reopen PowerShell, then log in:
+
+```powershell
+claude
+```
+
+The first start asks you to log in. Choose **Claude account with subscription** and finish the sign-in in your browser. (Inside Claude Code you can also type `/login` at any time.) Type `/exit` to leave. Check that it works without the interactive screen:
+
+```powershell
+claude -p "Say hi in three words"
+```
+
+Important: make sure **no `ANTHROPIC_API_KEY` is set**, or Claude Code may bill the API instead of your plan. The harness removes it for its own Claude calls, but you can check and clear it:
+
+```powershell
+$env:ANTHROPIC_API_KEY                                          # should print nothing
+[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", $null, "User")   # removes a saved one
+```
+
+If `claude` isn't found, see Troubleshooting below.
+
+### 3. Install Antigravity and agy-bridge
+
+1. Install **Antigravity** and sign in with your Antigravity subscription account. Open it once and make sure it can run a task normally.
+2. Install **agy-bridge** following its own instructions, and make sure it works from an MCP client you already use (for example Claude Desktop or Claude Code).
+3. Find the command that starts it. Open the MCP config where agy-bridge is set up (for Claude Desktop, `%APPDATA%\Claude\claude_desktop_config.json`; for Claude Code, run `claude mcp list` or look in `.mcp.json`). You'll see something like:
+
+   ```json
+   "agy-bridge": { "command": "node", "args": ["C:\\Users\\you\\agy-bridge\\dist\\index.js"] }
+   ```
+
+   Write down the `command` and the `args`. You'll put them in `harness.toml` in step 5. The harness starts agy-bridge itself; you don't need to keep it running.
+
+### 4. Get the harness
+
+```powershell
+cd $HOME
+git clone https://github.com/wayne935/Harness.git
+cd Harness
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 pip install -e ".[dev]"
 ```
 
-Credentials for Claude: set `ANTHROPIC_API_KEY`, or run `ant auth login` once (the SDK picks it up).
+If `Activate.ps1` is blocked with "running scripts is disabled on this system", allow local scripts for your user once, then activate again:
 
-Point the harness at your agy-bridge MCP server, using the same command your MCP client config uses to start it:
-
-```bash
-export AGY_BRIDGE_COMMAND="node /path/to/agy-bridge/index.js"   # example; use your real command
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.\.venv\Scripts\Activate.ps1
 ```
 
+You'll see `(.venv)` at the start of the prompt. Each time you open a new PowerShell window, `cd $HOME\Harness` and run `.\.venv\Scripts\Activate.ps1` again.
+
+### 5. Create harness.toml
+
+```powershell
+Copy-Item harness.toml.example harness.toml
+notepad harness.toml
+```
+
+Set `agy_bridge_command` to the command followed by the args from step 3, as one list. Paths use **single quotes** (or doubled backslashes inside double quotes):
+
+```toml
+backend = "claude-code"
+agy_bridge_command = ["node", 'C:\Users\you\agy-bridge\dist\index.js']
+```
+
+`harness.toml` is read from the folder you run `harness` in (the `Harness` folder). To keep it elsewhere, set `$env:HARNESS_CONFIG = "C:\path\to\harness.toml"`. It's in `.gitignore`, so your paths stay local.
+
+### 6. Check everything with `harness doctor`
+
+```powershell
+harness doctor
+```
+
+It checks Python, your config, that Claude Code is installed and **answers a test question through your subscription**, and that agy-bridge starts and offers its `delegate` and `follow_up` tools. Fix any `[FAIL]` line it shows, then run it again. `harness doctor --quick` skips the Claude test call.
+
+### 7. Run it
+
+Open the dashboard in one PowerShell window:
+
+```powershell
+harness serve
+```
+
+Then go to http://127.0.0.1:8765 in your browser. Leave that window open (Ctrl+C stops it).
+
+In a second window (`cd $HOME\Harness`, then `.\.venv\Scripts\Activate.ps1`), try a task. Start with the executor faked, so only Claude runs:
+
+```powershell
+harness run "Outline a plan for a CLI that counts words in a file" --mock
+```
+
+Then a real run with Antigravity, inside a folder it may change:
+
+```powershell
+mkdir $HOME\scratch\demo -Force
+harness run "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" --cwd $HOME\scratch\demo
+```
+
+And a graded practice round, which gives you the team's first baseline on the Scorecard page:
+
+```powershell
+harness practice run --only fizzbuzz,fix-median    # two quick tasks first
+harness practice run                               # the full suite (5 tasks)
+harness practice report
+```
+
+You can watch all of these live on the dashboard, and start tasks and practice rounds from it too.
+
+### Usage limits
+
+With a subscription, every Claude step (Propose, each check, Compose, Reflect, research grading) is a Claude Code call that counts toward your plan's usage limits, and Antigravity runs count toward yours there. A full practice round makes dozens of Claude calls. To use less, set `effort = "medium"` or `"low"`, or `model = "claude-sonnet-5-5"` in `harness.toml`, and run a few tasks with `--only`.
+
+### Troubleshooting
+
+- **`claude` is not recognized:** close and reopen PowerShell. If it still fails, find it with `Get-Command claude` or look in `$HOME\.local\bin\claude.exe`, and set `claude_command = ['C:\Users\you\.local\bin\claude.exe']` in `harness.toml`.
+- **Claude errors with "Not logged in" or "Invalid API key":** run `claude`, then `/login`, and choose your subscription account. Make sure `ANTHROPIC_API_KEY` is not set (step 2).
+- **agy-bridge fails in `harness doctor`:** run the exact command from your `agy_bridge_command` in PowerShell. It should start and wait silently (Ctrl+C to stop). If it prints an error, fix that first. If the command is `npx` or `node`, make sure Node.js is installed (`winget install -e --id OpenJS.NodeJS.LTS`). Antigravity must be installed and signed in.
+- **A run stops with a timeout:** raise `claude_timeout` or `agy_timeout` in `harness.toml`.
+- **Strange characters in the terminal:** run `chcp 65001` once in that window, or use Windows Terminal.
+- **`harness` is not recognized:** the virtual environment isn't active; run `.\.venv\Scripts\Activate.ps1` in the `Harness` folder.
+
+## Setup on macOS or Linux
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+cp harness.toml.example harness.toml     # then set agy_bridge_command
+claude                                   # log in with your subscription once (or use backend = "api")
+harness doctor
+```
+
+### Using an API key instead of a subscription
+
+Set `backend = "api"` in `harness.toml` (or `$env:HARNESS_BACKEND = "api"`) and set `ANTHROPIC_API_KEY`. Claude is then called through the Anthropic API, billed per token, with automatic fallback models. Claude Code is not needed in that case.
+
 ## Usage
+
+Once set up (on Windows, in PowerShell with the venv active):
 
 ```bash
 # Try it without Antigravity: the executor is faked, Claude is real
@@ -55,6 +210,7 @@ harness lessons [--all]   # the team's playbook
 harness practice run      # a graded practice round (add --only fizzbuzz,fix-median)
 harness practice report   # the scorecard across rounds
 harness serve             # dashboard at http://127.0.0.1:8765
+harness doctor            # check Claude, agy-bridge and your config
 ```
 
 ## Dashboard
@@ -104,20 +260,26 @@ command = "{python} -m pytest -q"   # {python} = the harness's own interpreter
 
 ## Configuration
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `HARNESS_MODEL` | `claude-opus-5-5` | Orchestrator model |
-| `HARNESS_EFFORT` | `high` | Claude effort: `low` … `max` |
-| `HARNESS_MAX_DEPTH` | `2` | How many times a goal may be split |
-| `HARNESS_MAX_ATTEMPTS` | `3` | Probe retries per atomic goal |
-| `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
-| `AGY_BRIDGE_COMMAND` | — | Command that starts the agy-bridge MCP server (stdio) |
-| `AGY_MODEL` | — | Optional Antigravity model override |
-| `HARNESS_LEARN` | `1` | Reflect and update the playbook after each task (`0` to turn off) |
-| `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
-| `HARNESS_WORKSPACES` | `.harness/workspaces` | Where practice rounds create task folders |
-| `HARNESS_GRADE_TIMEOUT` | `300` | Seconds a practice grading command may run |
-| `HARNESS_DB` | `harness.db` | Where the event log lives |
+Settings come from `harness.toml` in the current folder (see `harness.toml.example`), or the file named by `HARNESS_CONFIG`. An environment variable, if set, overrides the file. In PowerShell: `$env:HARNESS_EFFORT = "low"`.
+
+| harness.toml key | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `backend` | `HARNESS_BACKEND` | `claude-code` | `claude-code` = your Claude subscription via the Claude Code CLI; `api` = Anthropic API with `ANTHROPIC_API_KEY` |
+| `model` | `HARNESS_MODEL` | `claude-opus-5-5` | Orchestrator model |
+| `effort` | `HARNESS_EFFORT` | `high` | Claude effort: `low` … `max` |
+| `claude_command` | `CLAUDE_COMMAND` | `["claude"]` | How to start Claude Code (full path if not on PATH) |
+| `claude_timeout` | `HARNESS_CLAUDE_TIMEOUT` | `900` | Seconds per Claude Code call |
+| `agy_bridge_command` | `AGY_BRIDGE_COMMAND` | — | Command and args that start the agy-bridge MCP server (stdio) |
+| `agy_model` | `AGY_MODEL` | — | Optional Antigravity model override |
+| `agy_timeout` | `AGY_TIMEOUT` | `1800` | Seconds one Antigravity run may take |
+| `max_depth` | `HARNESS_MAX_DEPTH` | `2` | How many times a goal may be split |
+| `max_attempts` | `HARNESS_MAX_ATTEMPTS` | `3` | Probe retries per atomic goal |
+| `max_subtasks` | `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
+| `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
+| `recall_limit` | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
+| `workspaces` | `HARNESS_WORKSPACES` | `.harness/workspaces` | Where practice rounds create task folders |
+| `grade_timeout` | `HARNESS_GRADE_TIMEOUT` | `300` | Seconds a practice grading command may run |
+| `db` | `HARNESS_DB` | `harness.db` | Where the event log lives |
 
 ## Code map
 
@@ -127,12 +289,13 @@ command = "{python} -m pytest -q"   # {python} = the harness's own interpreter
 | `harness/learning.py` | Recall, trace building, Reflect → Update, lesson scoring |
 | `harness/practice.py` | Practice suites, objective grading, rounds, scorecard |
 | `harness/practice_suite/` | Built-in practice tasks |
-| `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects |
+| `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects, through Claude Code (subscription) or the API |
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |
 | `harness/static/index.html` | Dashboard page (plain HTML/JS, no build step) |
-| `harness/cli.py` | `harness run / list / show / serve` |
+| `harness/config.py` | Settings from `harness.toml` and environment variables |
+| `harness/cli.py` | `harness run / list / show / lessons / practice / serve / doctor` |
 
 ## Tests
 
@@ -140,4 +303,4 @@ command = "{python} -m pytest -q"   # {python} = the harness's own interpreter
 pytest
 ```
 
-Tests use a scripted fake orchestrator and a fake agy-bridge MCP server, so they cost nothing and need no API key.
+Tests use a scripted fake orchestrator and a fake agy-bridge MCP server, and a fake `claude` CLI, so they cost nothing and need no login or API key.

@@ -6,6 +6,12 @@ Each phase is one Claude call that returns a validated Pydantic object
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Literal, Protocol
 
 import anthropic
@@ -173,3 +179,82 @@ class ClaudeOrchestrator:
             "Pass only if every rubric point is clearly met. Be strict and specific."
         )
         return await self._ask(prompt, Grade)
+
+
+class ClaudeCodeOrchestrator(ClaudeOrchestrator):
+    """Runs each orchestrator step through the Claude Code CLI (`claude -p`).
+
+    This uses whatever Claude Code is logged in with, so a Claude Pro/Max
+    subscription works and no API key is needed. Each call:
+      - sends the prompt on stdin (no command-line length limits on Windows),
+      - replaces Claude Code's own system prompt with ours (--system-prompt-file),
+      - turns off every tool and MCP server (--tools "" --strict-mcp-config),
+      - asks for JSON matching our schema (--json-schema) and validates it with Pydantic.
+    """
+
+    def __init__(self, settings: Settings):
+        self.s = settings
+        exe = shutil.which(settings.claude_command[0])
+        if not exe:
+            raise RuntimeError(
+                f"Can't find the Claude Code CLI ({settings.claude_command[0]!r}). Install it and run "
+                "`claude` once to log in with your Claude account, or set claude_command in harness.toml."
+            )
+        self.cmd = [exe, *settings.claude_command[1:]]
+        # an empty working folder, so Claude Code doesn't pick up a project's CLAUDE.md
+        self.workdir = Path(tempfile.mkdtemp(prefix="harness-claude-"))
+        self.system_file = self.workdir / "system.md"
+        self.system_file.write_text(SYSTEM, encoding="utf-8")
+
+    async def _ask(self, prompt: str, schema: type[BaseModel]):
+        args = [
+            *self.cmd, "-p",
+            "--output-format", "json",
+            "--json-schema", json.dumps(schema.model_json_schema(), separators=(",", ":")),
+            "--system-prompt-file", str(self.system_file),
+            "--tools", "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--model", self.s.model,
+            "--effort", self.s.effort,
+        ]
+        env = dict(os.environ)
+        # An API key in the environment would make Claude Code bill the API instead of the subscription.
+        env.pop("ANTHROPIC_API_KEY", None)
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=self.workdir, env=env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), self.s.claude_timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            raise RuntimeError(f"Claude Code did not answer within {self.s.claude_timeout}s")
+        text = out.decode("utf-8", "replace").strip()
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            raise RuntimeError(
+                f"Claude Code failed (exit {proc.returncode}): {(text or err.decode('utf-8', 'replace'))[-1500:]}"
+            )
+        if data.get("is_error") or data.get("subtype") != "success":
+            raise RuntimeError(f"Claude Code returned an error: {str(data.get('result') or data)[:1500]}")
+        payload = data.get("structured_output")
+        if payload is None:  # older CLI: fall back to the text answer
+            payload = _extract_json(data.get("result", ""))
+        return schema.model_validate(payload)
+
+
+def _extract_json(text: str):
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    start, end = text.find("{"), text.rfind("}")
+    return json.loads(text[start : end + 1])
+
+
+def make_orchestrator(settings: Settings) -> ClaudeOrchestrator:
+    """The orchestrator the settings ask for."""
+    if settings.backend == "api":
+        return ClaudeOrchestrator(settings)
+    return ClaudeCodeOrchestrator(settings)
