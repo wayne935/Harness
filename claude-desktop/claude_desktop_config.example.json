@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "harness": {
+      "command": "C:\\Users\\you\\Harness\\.venv\\Scripts\\harness.exe",
+      "args": ["mcp", "--home", "C:\\Users\\you\\Harness"]
+    }
+  }
+}
