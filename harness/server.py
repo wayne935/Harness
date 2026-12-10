@@ -40,6 +40,12 @@ class NewRound(BaseModel):
     label: str = ""
 
 
+class NewLesson(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    applies_when: str = Field(min_length=1, max_length=500)
+    reason: str = ""
+
+
 class NewTask(BaseModel):
     goal: str = Field(min_length=1)
     cwd: str | None = None
@@ -90,15 +96,33 @@ def create_app(
         return {"task": task, "nodes": store.nodes(task_id), "events": store.events(task_id, after)}
 
     @app.get("/api/lessons")
-    async def list_lessons():
+    async def list_lessons(q: str = "", limit: int = 0, status: str = ""):
+        """All lessons; with `q`, only those relevant to it, most relevant first."""
         out = []
-        for les in store.lessons():
+        for les in store.lessons(status or None):
             les["win_rate"] = learning.win_rate(les)
             les["history"] = store.lesson_history(les["id"])
             out.append(les)
-        # active first, then by how proven they are
-        out.sort(key=lambda x: (x["status"] != "active", -x["uses"], -x["win_rate"]))
-        return out
+        if q.strip():
+            g = learning.tokens(q)
+            scored = [(len(g & learning.tokens(x["text"] + " " + x["applies_when"])), x) for x in out]
+            out = [x for n, x in sorted(scored, key=lambda p: (-(p[0] + p[1]["win_rate"]))) if n]
+            # active ones first, relevance order kept within each group
+            out.sort(key=lambda x: x["status"] != "active")
+        else:
+            # active first, then by how proven they are
+            out.sort(key=lambda x: (x["status"] != "active", -x["uses"], -x["win_rate"]))
+        return out[:limit] if limit > 0 else out
+
+    @app.post("/api/lessons", status_code=201)
+    async def add_lesson(body: NewLesson, request: Request):
+        """Let a person (or Claude Desktop, on their behalf) teach the team a lesson."""
+        _guard_local(request)
+        lid = store.add_lesson(body.text.strip(), body.applies_when.strip(), None,
+                               body.reason.strip() or "added by hand")
+        les = store.lesson(lid)
+        les["win_rate"] = learning.win_rate(les)
+        return les
 
     @app.post("/api/lessons/{lesson_id}/{action}")
     async def curate_lesson(lesson_id: str, action: str, request: Request):

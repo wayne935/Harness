@@ -1,0 +1,48 @@
+---
+name: harness
+description: Delegate coding or multi-step research to Wayne's local harness (Claude orchestrates, Antigravity executes) and use the team's learned lessons. Use when asked to hand work to the harness or team, run practice rounds, or check tasks, lessons or the scorecard.
+---
+
+# Working with the local harness
+
+The `harness` MCP server on this computer runs a Propose → Probe → Compose loop:
+Claude plans and checks, Antigravity does the work, and the team writes lessons after
+every task. Use its tools instead of doing large jobs yourself in the chat.
+
+## When to delegate
+
+- Hand over work that changes files, needs several steps, or should be checked against
+  success criteria: `start_task(goal, cwd)`.
+- Keep quick questions, explanations and small edits in the chat.
+- Write the goal so it can be checked: what "done" looks like, which files, which tests
+  or commands prove it. Give `cwd` as an absolute Windows path to the project folder.
+  Ask the user for the folder if you don't know it.
+
+## Before planning
+
+Call `find_lessons` with a few words about the job. Mention lessons that apply and
+follow them when you plan or write the goal.
+
+## While a task runs
+
+- `start_task` returns at once with a task id and a dashboard link. Share the link.
+- Tasks take minutes. Do not loop on `task_status`. Check it when the user asks, or once
+  after a pause. Report the status, how many steps succeeded or failed and the result.
+- If a task failed, read `recent_events`, explain why in plain words, and offer one
+  retry with a sharper goal.
+
+## Lessons and practice
+
+- `add_lesson` only for a rule the user states ("from now on, always ..."). Repeat
+  the rule back before adding it.
+- `retire_lesson` when the user says a lesson is wrong, or a task failed because of it.
+- `start_practice_round` runs the graded suite in the background. Afterwards,
+  `scorecard` shows pass rate, executor runs, overconfidence and playbook size per round.
+  Compare the last two rounds and point out tasks that flipped.
+
+## When something is off
+
+- "dashboard isn't running" or a timeout: ask the user to run `harness serve` in the
+  Harness folder, or `harness doctor` to find what's missing.
+- "AGY_BRIDGE_COMMAND is not set": Antigravity isn't configured; `mock=true` only tests
+  the plumbing and does no real work.

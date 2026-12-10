@@ -8,6 +8,7 @@
     harness practice run [--only a,b]   # step 4: a graded practice round
     harness practice report             # scorecard across rounds
     harness serve [--port 8765]         # local dashboard at http://127.0.0.1:8765
+    harness mcp --home <Harness folder> # MCP server for Claude Desktop (see README)
 """
 
 from __future__ import annotations
@@ -189,7 +190,19 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("serve", help="open the local dashboard")
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--host", default="127.0.0.1", help="keep this on localhost unless you know why")
+    m = sub.add_parser("mcp", help="MCP server for Claude Desktop (stdio)")
+    m.add_argument("--home", help="the Harness folder (where harness.toml and harness.db live)")
+    m.add_argument("--url", default=os.environ.get("HARNESS_URL", "http://127.0.0.1:8765"),
+                   help="dashboard address (default http://127.0.0.1:8765)")
+    m.add_argument("--no-autostart", action="store_true", help="don't start `harness serve` if it isn't running")
     args = parser.parse_args(argv)
+
+    if args.cmd == "mcp":
+        # Before Settings: --home changes the folder harness.toml is read from.
+        from .mcp_server import run as run_mcp
+
+        run_mcp(args.home, args.url, autostart=not args.no_autostart)
+        return 0
 
     settings = Settings.from_env()
     if args.cmd == "run":

@@ -22,6 +22,7 @@ Every step is written to a local SQLite log (`harness.db`): tasks, the tree of g
 2. ✅ Local dashboard: FastAPI + a page at `localhost` showing each task as a live tree and timeline
 3. ✅ Learning loop: Reflect → Update, lessons fed into future Propose steps
 4. ✅ Practice tasks + scorecard to show the team improving
+5. ✅ Use it from Claude Desktop: an MCP server and a Skill, so you can chat in Desktop and hand work to the team
 
 ## Setup on Windows (Claude and Antigravity subscriptions)
 
@@ -179,6 +180,71 @@ With a subscription, every Claude step (Propose, each check, Compose, Reflect, r
 - **Strange characters in the terminal:** run `chcp 65001` once in that window, or use Windows Terminal.
 - **`harness` is not recognized:** the virtual environment isn't active; run `.\.venv\Scripts\Activate.ps1` in the `Harness` folder.
 
+## Use it from Claude Desktop
+
+You can chat with Claude in the Claude Desktop app and let it hand work to the harness. Desktop gets a set of harness tools (an MCP server), and an optional Skill tells it when and how to use them. The harness still does the work its own way (Propose → Probe → Compose, then Reflect → Update), and everything shows up on the dashboard as usual.
+
+| Tool | What it does |
+|---|---|
+| `start_task` | Starts a task in the background and returns its id and dashboard link at once |
+| `task_status` | Status, step counts, recent events, the result and what the team learned |
+| `list_tasks` | Recent tasks |
+| `find_lessons` | Lessons that fit a few words about the job |
+| `add_lesson` / `retire_lesson` | Teach the team a rule, or retire (or restore) one |
+| `start_practice_round` / `scorecard` | Run the graded suite and read the results |
+| `harness_info` | Checks the harness is up and shows its settings |
+
+Why a task id and not the result: Claude Desktop gives up on any tool call after about 60 seconds, and tasks take minutes. So Claude starts a task, gives you the dashboard link, and checks on it when you ask.
+
+### 1. Finish the Windows setup first
+
+Steps 1 to 6 above, until `harness doctor` shows no `[FAIL]`. Desktop uses the same `harness.toml` and `harness.db`.
+
+### 2. Add the harness to Claude Desktop
+
+In Claude Desktop, open **Settings → Developer → Edit Config**. That opens `%APPDATA%\Claude\claude_desktop_config.json`, the file where agy-bridge already is. Add a `harness` entry inside `"mcpServers"`, next to the ones already there, with your own user name in both paths:
+
+```json
+{
+  "mcpServers": {
+    "harness": {
+      "command": "C:\\Users\\you\\Harness\\.venv\\Scripts\\harness.exe",
+      "args": ["mcp", "--home", "C:\\Users\\you\\Harness"]
+    }
+  }
+}
+```
+
+(The same snippet is in `claude-desktop/claude_desktop_config.example.json`.) Backslashes are doubled in JSON. Save the file in Notepad (it must not have a BOM), then **quit Claude Desktop completely** from the tray icon and open it again. The tools menu in a new chat should list `harness`.
+
+`--home` is the `Harness` folder: Desktop starts the server somewhere else, and this is where it finds `harness.toml` and `harness.db`.
+
+### 3. The dashboard starts by itself
+
+The tools talk to the dashboard (`harness serve`), so tasks keep running if you close Desktop and you can watch them at http://127.0.0.1:8765. If it isn't running, the first tool call starts it in the background (its log goes to `.harness\serve.log`). It keeps running after Desktop closes; to stop it, close it in Task Manager (a `python.exe` process), or run `harness serve` yourself in a window beforehand and press Ctrl+C there when you're done. To never start it automatically, add `"--no-autostart"` to `args`.
+
+### 4. Add the Skill (optional, recommended)
+
+The Skill in `claude-desktop/harness-skill/SKILL.md` teaches Claude when to delegate, to look up lessons first, and not to keep polling. To add it:
+
+1. Zip the `harness-skill` folder (right-click it → **Send to → Compressed (zipped) folder**). The zip should hold the `harness-skill` folder itself.
+2. In Claude Desktop, click **Plugins** in the sidebar (or open claude.ai/plugins), click **Add → Upload plugin**, and pick the zip. If your sidebar shows **Customize** instead, go to **Customize → Skills → + → Create skill → Upload a skill**.
+
+Skills belong to your Claude account, so it works in Desktop and on claude.ai. Outside Desktop the harness tools aren't there, so the Skill has nothing to call.
+
+### 5. Try it
+
+In a new Desktop chat:
+
+- "Use the harness to check it's running." (calls `harness_info`)
+- "What lessons does the team have about Python tests?"
+- "Hand this to the harness: in `C:\Users\you\scratch\wc`, write a CLI that counts words in a file, with pytest tests that pass." Then later: "How is that task going?"
+- "Start a practice round with only fizzbuzz, then show me the scorecard when I ask."
+
+Desktop chats and the harness's own Claude calls count toward the same subscription limits (see Usage limits above).
+
+**If the harness tools don't show up:** check the JSON is valid (a missing comma is the usual cause), that the `harness.exe` path exists, and look at Desktop's MCP log in `%APPDATA%\Claude\logs\mcp-server-harness.log`. You can run the same command in PowerShell to see errors: `C:\Users\you\Harness\.venv\Scripts\harness.exe mcp --home C:\Users\you\Harness` (it waits silently when it works; Ctrl+C to stop).
+
 ## Setup on macOS or Linux
 
 ```bash
@@ -293,9 +359,11 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |
+| `harness/mcp_server.py` | MCP server for Claude Desktop, a thin client over the dashboard API |
+| `claude-desktop/` | Desktop config example and the `harness` Skill |
 | `harness/static/index.html` | Dashboard page (plain HTML/JS, no build step) |
 | `harness/config.py` | Settings from `harness.toml` and environment variables |
-| `harness/cli.py` | `harness run / list / show / lessons / practice / serve / doctor` |
+| `harness/cli.py` | `harness run / list / show / lessons / practice / serve / doctor / mcp` |
 
 ## Tests
 
