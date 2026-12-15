@@ -1,5 +1,13 @@
 # Harness
 
+> **At a glance** — A local agent harness where one AI plans and checks the work while another executes it, and the system keeps a playbook of lessons so later tasks go better.
+>
+> - **What I built:** a Propose → Probe → Compose task loop, a SQLite event log, a live FastAPI dashboard, a lesson-learning loop with a scoreboard, and an MCP server for Claude Desktop.
+> - **Engineering quality:** Python 3.11+, 40 automated tests (run with fake AI back ends, so no subscription is needed to test).
+> - **Try the tests:** `pip install -e ".[dev]" pytest` then `pytest`.
+> - Running real tasks needs a Claude subscription and the Antigravity CLI; setup is below.
+
+
 A local, general-purpose agent harness. **Claude orchestrates, Antigravity executes**, and the team is meant to get better with every task.
 
 It follows a two-level recursion:
