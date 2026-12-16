@@ -61,7 +61,8 @@ class Harness:
         task_id = task_id or self.store.create_task(goal, cwd)
         self.store.log(task_id, None, "harness", "task_start", {"goal": goal, "cwd": cwd})
         self._goal = goal
-        task_before = await self._snapshot(cwd)
+        # snapshot when checks apply, or when learning may want to replay a new check on this task's changes
+        task_before = await self._snapshot(cwd, always=self.s.learn)
         try:
             res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd)
         except Exception as e:
@@ -82,10 +83,13 @@ class Harness:
             res = NodeResult(res.goal, res.result, passed)
         self.store.finish_task(task_id, "succeeded" if res.passed else "failed", res.result)
         self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
-        await self.learn(task_id, res.passed)
+        changed = None
+        if task_before is not None:
+            changed = checklib.changed(task_before, await asyncio.to_thread(checklib.snapshot, cwd))
+        await self.learn(task_id, res.passed, {"passed": res.passed, "cwd": cwd, "changed": changed})
         return task_id, res
 
-    async def learn(self, task_id: str, passed: bool) -> None:
+    async def learn(self, task_id: str, passed: bool, ctx: dict | None = None) -> None:
         """Level 2: score recalled lessons, then Reflect -> Update. Never fails the task."""
         retired = learning.score_recalled(self.store, task_id, passed)
         if retired:
@@ -102,9 +106,9 @@ class Harness:
                 if les and les["id"] not in seen and les["status"] == "active":
                     seen.add(les["id"]); pool.append(les)
             trace = learning.build_trace(self.store, task_id)
-            refl = await self.orch.reflect(trace, learning.format_lessons(pool))
+            refl = await self.orch.reflect(trace, learning.format_lessons(pool, self.store.checks("active")))
             self.store.log(task_id, None, "orchestrator", "reflect", refl.model_dump(exclude={"ops"}))
-            applied = learning.apply_updates(self.store, task_id, refl.ops)
+            applied = learning.apply_updates(self.store, task_id, refl.ops, ctx=ctx or {"passed": passed})
             self.store.log(task_id, None, "orchestrator", "update", {
                 "ops": [op.model_dump() for op in refl.ops], "applied": applied,
             })
@@ -112,8 +116,10 @@ class Harness:
             self.store.log(task_id, None, "harness", "error", {"error": f"learning failed: {type(e).__name__}: {e}"})
 
     # --- automatic checks ---------------------------------------------------------
-    async def _snapshot(self, cwd):
-        if not cwd or not checklib.applicable(self.store.checks("active"), self._goal, cwd):
+    async def _snapshot(self, cwd, always=False):
+        if not cwd:
+            return None
+        if not always and not checklib.applicable(self.store.checks("active"), self._goal, cwd):
             return None
         return await asyncio.to_thread(checklib.snapshot, cwd)
 

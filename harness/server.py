@@ -116,9 +116,12 @@ def create_app(
     async def list_lessons(q: str = "", limit: int = 0, status: str = ""):
         """All lessons; with `q`, only those relevant to it, most relevant first."""
         out = []
+        all_checks = store.checks()
         for les in store.lessons(status or None):
             les["win_rate"] = learning.win_rate(les)
             les["history"] = store.lesson_history(les["id"])
+            les["checks"] = [{"id": c["id"], "kind": c["kind"], "status": c["status"], "runs": c["runs"],
+                              "catches": c["catches"]} for c in all_checks if c["lesson_id"] == les["id"]]
             out.append(les)
         if q.strip():
             g = learning.tokens(q)
@@ -151,6 +154,8 @@ def create_app(
             raise HTTPException(404, "No such lesson")
         store.update_lesson(lesson_id, None, action, "by hand on the dashboard",
                             status="retired" if action == "retire" else "active")
+        if action == "retire":
+            store.retire_checks_for_lesson(lesson_id, None, "its lesson was retired by hand")
         return store.lesson(lesson_id)
 
     @app.get("/api/checks")

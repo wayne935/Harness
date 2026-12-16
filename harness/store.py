@@ -291,6 +291,12 @@ class Store:
         self.conn.execute("UPDATE checks SET status = ?, updated_at = ? WHERE id = ?", (status, time.time(), check_id))
         self._check_history(check_id, task_id, "retire" if status == "retired" else "restore", reason)
 
+    def retire_checks_for_lesson(self, lesson_id: str, task_id: str | None, reason: str) -> list[str]:
+        ids = [c["id"] for c in self.checks("active") if c["lesson_id"] == lesson_id]
+        for cid in ids:
+            self.set_check_status(cid, "retired", task_id, reason)
+        return ids
+
     def count_check_runs(self, results: list[tuple[str, bool]]) -> None:
         """Bump run/catch counters for (check_id, passed) pairs."""
         for cid, passed in results:

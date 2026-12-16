@@ -49,12 +49,35 @@ class Composition(BaseModel):
     gaps: str = Field(description="What is still missing, if anything. Else empty.")
 
 
+class CheckProposal(BaseModel):
+    """A lesson made mechanical: a rule the harness enforces after every executor run."""
+    kind: Literal["forbid", "require"] = Field(
+        description="'forbid': a regex that must not appear in files the executor changed. "
+        "'require': a file that must exist, optionally mentioning words or matching a regex.")
+    message: str = Field(description="The rule in one sentence; the executor sees it when the check fails.")
+    pattern: str = Field(description="Python regular expression (re.MULTILINE). forbid: must not match. "
+                         "require: must match (optional, empty string if not needed).")
+    glob: list[str] = Field(description="forbid: file name patterns to search, e.g. ['*.py']. Else empty.")
+    path: str = Field(description="require: the file, relative to the working folder. Else empty.")
+    contains: list[str] = Field(description="require: words the file must mention (case-insensitive). Else empty.")
+    scope: Literal["global", "project"] = Field(
+        description="'project' if the rule is about this task's repository only; 'global' if it is about how "
+        "the team works anywhere.")
+    applies_when: str = Field(description="Keywords the task goal must share for the check to run; "
+                              "empty string to run on every task in scope.")
+    bad_examples: list[str] = Field(description="At least one snippet (forbid) or file content (require) "
+                                    "the check MUST flag, ideally taken from this trace.")
+    good_examples: list[str] = Field(description="At least one snippet or file content the check must allow.")
+
+
 class LessonOp(BaseModel):
-    action: Literal["add", "reinforce", "revise", "retire"]
-    lesson_id: str = Field(description="Id of an existing lesson for reinforce/revise/retire. Empty string for add.")
+    action: Literal["add", "reinforce", "revise", "retire", "promote", "demote"]
+    lesson_id: str = Field(description="Id of an existing lesson for reinforce/revise/retire/promote/demote. "
+                           "Empty string for add.")
     text: str = Field(description="For add/revise: the lesson as one actionable instruction. Else empty.")
     applies_when: str = Field(description="For add/revise: the kinds of tasks or situations where it applies. Else empty.")
     reason: str = Field(description="The evidence from this task, in one sentence.")
+    check: CheckProposal | None = Field(default=None, description="For promote: the check. Else null.")
 
 
 class Reflection(BaseModel):
@@ -164,6 +187,15 @@ class ClaudeOrchestrator:
             "- reinforce: an existing lesson this task confirmed.\n"
             "- revise: an existing lesson that was partly wrong or too vague; give the improved text.\n"
             "- retire: an existing lesson that misled the team.\n"
+            "- promote: turn an existing lesson into an automatic check (fill `check`), when the lesson was "
+            "already in the playbook and the same mistake happened again anyway, and a program can detect it: "
+            "a pattern in changed files (forbid) or a missing or incomplete file (require). The harness only "
+            "accepts it if the lesson was recalled on this task and the task still failed or needed retries, "
+            "or the lesson has been reinforced twice, or the team thought it passed but the objective grade "
+            "said FAIL. The check must flag every bad example and none of the good ones. At most one per task. "
+            "Keep patterns narrow: a check that blocks good work is worse than none.\n"
+            "- demote: stop enforcing a lesson's check (keep the lesson), when the AUTO-CHECKS lines show it "
+            "blocked work that was actually fine.\n"
             "Lessons must be short, specific, actionable instructions. Do not add a lesson that duplicates "
             "one already in the playbook; reinforce or revise it instead. No ops is a fine answer.\n"
             "If the trace has an OBJECTIVE GRADE, trust it over the team's own checks. If the team thought "
