@@ -322,6 +322,15 @@ function eventRow(e) {
     case "grade": label = `objective grade · ${p.passed ? "pass" : "fail"}`; bad = !p.passed;
       text = p.passed === p.self_passed ? "Agrees with the team's own check." : (p.passed ? "Team thought it failed, but it passed." : "Team thought it passed, but it failed.");
       detail = p.notes; break;
+    case "gate": {
+      const fails = p.results.filter((r) => !r.passed);
+      label = `automatic checks${p.attempt != null ? " " + p.attempt : " · whole task"} · ${p.passed ? "pass" : "fail"}`; bad = !p.passed;
+      text = p.passed ? `${p.results.length} check${p.results.length > 1 ? "s" : ""} passed on ${p.changed.length} changed file${p.changed.length === 1 ? "" : "s"}.`
+                      : fails.map((r) => "• " + r.message).join("\n");
+      detail = p.results.map((r) => `${r.passed ? "pass" : "FAIL"} [${r.check_id}] ${r.message}${r.hits.length ? "\n  " + r.hits.join("\n  ") : ""}`).join("\n") +
+               (p.changed.length ? "\n\nChanged files:\n" + p.changed.join("\n") : "");
+      break;
+    }
     case "auto_retire": label = "auto-retired lessons"; text = p.lessons.join(", "); bad = true; break;
     default: detail = JSON.stringify(p, null, 2);
   }

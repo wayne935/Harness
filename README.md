@@ -21,6 +21,12 @@ It follows a two-level recursion:
   - **Reflect:** after a task finishes, Claude reads a compact trace of it (proposals, executor output, failed checks, retries) and notes what went well and what went wrong.
   - **Update:** in the same step Claude edits the playbook: *add* new lessons (max 3 per task), *reinforce* ones that proved right, *revise* ones that were half right, *retire* ones that misled.
   - A scoreboard sits on top of Claude's judgement: each recalled lesson counts a use, and a win if the task succeeded. Lessons with a success rate under 30% after 4 uses are retired automatically. You can also retire or restore any lesson by hand.
+- **Automatic checks: lessons a program enforces** (phase 1 built)
+  - A lesson is advice in words, so it only works if the agents remember it. A **check** is the same rule made mechanical. After every Antigravity run, the harness runs the checks that apply (a second or two, no Claude call). If one fails, the run goes straight back to Antigravity with the failure, and Claude only judges output that already passes the known rules. All checks run once more over the whole task at the end.
+  - `forbid`: a regular expression must not appear in files the executor **added or changed** (old code elsewhere doesn't fail the task, a new copy of a bad pattern does). `require`: a file must exist, optionally mentioning some words or matching a pattern.
+  - Each check can carry bad and good examples; it is rejected on adding unless it flags every bad one and none of the good ones.
+  - Scope: `global`, or `project:<folder>` for one repo; `applies_when` keywords limit it to matching task goals. Each check counts how often it ran and how often it caught something.
+  - For now you add checks by hand (`harness checks add`, or `add_check` from Claude Desktop). Next phase: the Reflect step proposes them itself when the same mistake keeps coming back.
 
 Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard and the learning loop are built on top of it.
 
@@ -31,6 +37,7 @@ Every step is written to a local SQLite log (`harness.db`): tasks, the tree of g
 3. ✅ Learning loop: Reflect → Update, lessons fed into future Propose steps
 4. ✅ Practice tasks + scorecard to show the team improving
 5. ✅ Use it from Claude Desktop: an MCP server and a Skill, so you can chat in Desktop and hand work to the team
+6. Lessons into automatic checks: ✅ phase 1, the check engine and the gate after every executor run; next, Reflect promotes recurring lessons into checks by itself
 
 ## Setup on Windows (Claude and Antigravity subscriptions)
 
@@ -199,6 +206,7 @@ You can chat with Claude in the Claude Desktop app and let it hand work to the h
 | `list_tasks` | Recent tasks |
 | `find_lessons` | Lessons that fit a few words about the job |
 | `add_lesson` / `retire_lesson` | Teach the team a rule, or retire (or restore) one |
+| `list_checks` / `add_check` / `retire_check` | Rules enforced automatically after every executor run |
 | `start_practice_round` / `scorecard` | Run the graded suite and read the results |
 | `harness_info` | Checks the harness is up and shows its settings |
 
@@ -281,6 +289,12 @@ harness run "Create word_count.py that counts words in a file, with a pytest tes
 harness list              # recent tasks
 harness show <task_id>    # the Propose/Probe/Compose tree with checks and executor output
 harness lessons [--all]   # the team's playbook
+harness checks            # automatic checks, with how often each caught something
+
+# Turn a rule into an automatic check (PowerShell: same commands, quotes as shown)
+harness checks add forbid -m "Don't swallow errors with a bare except" --pattern "^\s*except\s*:" --glob "*.py" --bad "except:" --good "except ValueError:"
+harness checks add require -m "Research answers go in answer.md with source links" --path answer.md --contains http --applies-when research
+harness checks retire <check_id>
 harness practice run      # a graded practice round (add --only fizzbuzz,fix-median)
 harness practice report   # the scorecard across rounds
 harness serve             # dashboard at http://127.0.0.1:8765
@@ -365,13 +379,14 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/practice_suite/` | Built-in practice tasks |
 | `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects, through Claude Code (subscription) or the API |
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
+| `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |
 | `harness/mcp_server.py` | MCP server for Claude Desktop, a thin client over the dashboard API |
 | `claude-desktop/` | Desktop config example and the `harness` Skill |
 | `harness/static/index.html` | Dashboard page (plain HTML/JS, no build step) |
 | `harness/config.py` | Settings from `harness.toml` and environment variables |
-| `harness/cli.py` | `harness run / list / show / lessons / practice / serve / doctor / mcp` |
+| `harness/cli.py` | `harness run / list / show / lessons / checks / practice / serve / doctor / mcp` |
 
 ## Tests
 

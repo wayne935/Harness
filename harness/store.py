@@ -98,6 +98,30 @@ CREATE TABLE IF NOT EXISTS task_lessons (
     PRIMARY KEY (task_id, lesson_id)
 );
 CREATE INDEX IF NOT EXISTS idx_nodes_task ON nodes(task_id);
+-- Lessons promoted into automatic checks (see checks.py)
+CREATE TABLE IF NOT EXISTS checks (
+    id TEXT PRIMARY KEY,
+    lesson_id TEXT REFERENCES lessons(id),   -- the lesson it enforces, if any
+    kind TEXT NOT NULL,            -- forbid | require
+    spec TEXT NOT NULL,            -- JSON, see checks.py
+    message TEXT NOT NULL,         -- what the executor is told when it fails
+    scope TEXT NOT NULL,           -- global | project:<folder>
+    applies_when TEXT NOT NULL,    -- keywords; empty = every task in scope
+    stage TEXT NOT NULL,           -- probe | final
+    status TEXT NOT NULL,          -- active | retired
+    runs INTEGER NOT NULL DEFAULT 0,      -- times it was run
+    catches INTEGER NOT NULL DEFAULT 0,   -- ...and failed (blocked a result)
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS check_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    check_id TEXT NOT NULL REFERENCES checks(id),
+    task_id TEXT,
+    ts REAL NOT NULL,
+    action TEXT NOT NULL,          -- add | retire | restore
+    detail TEXT
+);
 """
 
 
@@ -239,6 +263,54 @@ class Store:
         self.conn.execute(
             "INSERT INTO lesson_history (lesson_id, task_id, ts, action, detail) VALUES (?, ?, ?, ?, ?)",
             (lesson_id, task_id, time.time(), action, detail),
+        )
+        self.conn.commit()
+
+    # --- automatic checks -------------------------------------------------------
+    def add_check(self, kind: str, spec: dict, message: str, scope: str, applies_when: str, stage: str,
+                  lesson_id: str | None = None, task_id: str | None = None, reason: str = "") -> str:
+        cid = _id()
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO checks (id, lesson_id, kind, spec, message, scope, applies_when, stage, status,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+            (cid, lesson_id, kind, json.dumps(spec, ensure_ascii=False), message, scope, applies_when, stage, now, now),
+        )
+        self._check_history(cid, task_id, "add", reason)
+        return cid
+
+    def check(self, check_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM checks WHERE id = ?", (check_id,)).fetchone()
+        return self._check_row(row) if row else None
+
+    def checks(self, status: str | None = None) -> list[dict]:
+        q = "SELECT * FROM checks" + (" WHERE status = ?" if status else "") + " ORDER BY created_at"
+        return [self._check_row(r) for r in self.conn.execute(q, (status,) if status else ())]
+
+    def set_check_status(self, check_id: str, status: str, task_id: str | None = None, reason: str = "") -> None:
+        self.conn.execute("UPDATE checks SET status = ?, updated_at = ? WHERE id = ?", (status, time.time(), check_id))
+        self._check_history(check_id, task_id, "retire" if status == "retired" else "restore", reason)
+
+    def count_check_runs(self, results: list[tuple[str, bool]]) -> None:
+        """Bump run/catch counters for (check_id, passed) pairs."""
+        for cid, passed in results:
+            self.conn.execute("UPDATE checks SET runs = runs + 1, catches = catches + ? WHERE id = ?",
+                              (0 if passed else 1, cid))
+        self.conn.commit()
+
+    def check_history(self, check_id: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM check_history WHERE check_id = ? ORDER BY id", (check_id,))
+        return [dict(r) for r in rows]
+
+    def _check_row(self, row) -> dict:
+        d = dict(row)
+        d["spec"] = json.loads(d["spec"])
+        return d
+
+    def _check_history(self, check_id: str, task_id: str | None, action: str, detail: str) -> None:
+        self.conn.execute(
+            "INSERT INTO check_history (check_id, task_id, ts, action, detail) VALUES (?, ?, ?, ?, ?)",
+            (check_id, task_id, time.time(), action, detail),
         )
         self.conn.commit()
 

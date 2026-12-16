@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from . import checks as checklib
 from . import learning, practice
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
@@ -43,6 +44,22 @@ class NewRound(BaseModel):
 class NewLesson(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     applies_when: str = Field(min_length=1, max_length=500)
+    reason: str = ""
+
+
+class NewCheck(BaseModel):
+    kind: str = Field(description="forbid | require")
+    message: str = Field(min_length=1, max_length=500)
+    pattern: str = ""
+    glob: list[str] = []
+    path: str = ""
+    contains: list[str] = []
+    scope: str = "global"
+    applies_when: str = ""
+    stage: str = ""
+    lesson_id: str | None = None
+    bad_examples: list[str] = []
+    good_examples: list[str] = []
     reason: str = ""
 
 
@@ -135,6 +152,37 @@ def create_app(
         store.update_lesson(lesson_id, None, action, "by hand on the dashboard",
                             status="retired" if action == "retire" else "active")
         return store.lesson(lesson_id)
+
+    @app.get("/api/checks")
+    async def list_checks(status: str = ""):
+        out = store.checks(status or None)
+        for c in out:
+            c["history"] = store.check_history(c["id"])
+        out.sort(key=lambda c: c["status"] != "active")
+        return out
+
+    @app.post("/api/checks", status_code=201)
+    async def add_check(body: NewCheck, request: Request):
+        """Turn a rule into an automatic check. Rejected (400) if the spec or its self-test fails."""
+        _guard_local(request)
+        spec = {"pattern": body.pattern, "glob": body.glob, "path": body.path, "contains": body.contains,
+                "examples": {"bad": body.bad_examples, "good": body.good_examples}}
+        try:
+            cid = checklib.create(store, body.kind, spec, body.message, body.scope, body.applies_when, body.stage,
+                                  body.lesson_id, None, body.reason.strip() or "added by hand")
+        except checklib.CheckError as e:
+            raise HTTPException(400, str(e))
+        return store.check(cid)
+
+    @app.post("/api/checks/{check_id}/{action}")
+    async def curate_check(check_id: str, action: str, request: Request):
+        _guard_local(request)
+        if action not in ("retire", "restore"):
+            raise HTTPException(404, "Unknown action")
+        if not store.check(check_id):
+            raise HTTPException(404, "No such check")
+        store.set_check_status(check_id, "retired" if action == "retire" else "active", None, "by hand")
+        return store.check(check_id)
 
     @app.get("/api/scorecard")
     async def get_scorecard():

@@ -44,6 +44,9 @@ Propose -> Probe -> Compose loop, and the team learns lessons after every task.
 - Before planning something yourself, find_lessons shows what the team already
   learned about similar work.
 - Only add_lesson when the user states a rule they want the team to follow.
+- When a rule keeps being broken and can be checked mechanically (a pattern that
+  must not appear in changed files, a file that must exist), add_check makes the
+  harness enforce it after every executor run. Confirm the rule with the user first.
 """
 
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -226,6 +229,43 @@ def build_server(api: HarnessAPI) -> MCPServer:
         """Retire a lesson that misleads the team (or restore a retired one)."""
         action = "restore" if restore else "retire"
         return _lesson(api.call("POST", f"/api/lessons/{urllib.parse.quote(lesson_id)}/{action}", {}))
+
+    @mcp.tool()
+    def list_checks(include_retired: bool = False) -> list[dict]:
+        """Automatic checks the harness enforces after every executor run, with how often each caught a problem."""
+        rows = api.call("GET", "/api/checks", query={"status": "" if include_retired else "active"})
+        return [{"id": c["id"], "kind": c["kind"], "message": c["message"], "scope": c["scope"],
+                 "applies_when": c["applies_when"], "stage": c["stage"], "status": c["status"],
+                 "runs": c["runs"], "catches": c["catches"], "lesson_id": c["lesson_id"],
+                 "spec": {k: v for k, v in c["spec"].items() if k != "examples"}} for c in rows]
+
+    @mcp.tool()
+    def add_check(kind: str, message: str, pattern: str = "", glob: list[str] | None = None, path: str = "",
+                  contains: list[str] | None = None, scope: str = "global", applies_when: str = "",
+                  lesson_id: str | None = None, bad_examples: list[str] | None = None,
+                  good_examples: list[str] | None = None) -> dict:
+        """Turn a rule into an automatic check that runs after every executor run (no shell commands).
+
+        kind: "forbid" (pattern must not appear in files the executor changed) or
+              "require" (file at `path` must exist, optionally mentioning `contains` / matching `pattern`).
+        message: the rule in words; the executor sees it when the check fails.
+        pattern: a Python regular expression. glob: file patterns for forbid, e.g. ["*.py"].
+        scope: "global" or "project:<absolute folder>". applies_when: keywords the task goal must share (empty = always).
+        lesson_id: the lesson this check enforces, if any.
+        bad_examples / good_examples: snippets the check must flag / must allow; it is rejected if not.
+        """
+        body = {"kind": kind, "message": message, "pattern": pattern, "glob": glob or [], "path": path,
+                "contains": contains or [], "scope": scope, "applies_when": applies_when, "lesson_id": lesson_id,
+                "bad_examples": bad_examples or [], "good_examples": good_examples or [],
+                "reason": "added from Claude Desktop"}
+        c = api.call("POST", "/api/checks", body)
+        return {"id": c["id"], "kind": c["kind"], "message": c["message"], "scope": c["scope"], "stage": c["stage"]}
+
+    @mcp.tool()
+    def retire_check(check_id: str, restore: bool = False) -> dict:
+        """Stop enforcing a check (or restore a retired one)."""
+        c = api.call("POST", f"/api/checks/{urllib.parse.quote(check_id)}/{'restore' if restore else 'retire'}", {})
+        return {"id": c["id"], "status": c["status"], "message": c["message"]}
 
     @mcp.tool()
     def start_practice_round(only: list[str] | None = None, label: str = "", mock: bool = False) -> dict:

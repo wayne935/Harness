@@ -5,6 +5,7 @@
     harness show <task_id>              # print the Propose/Probe/Compose tree
     harness list                        # recent tasks
     harness lessons [--all]             # the team's playbook (Level 2 learning)
+    harness checks [list|add|retire|restore]  # lessons enforced automatically after every executor run
     harness practice run [--only a,b]   # step 4: a graded practice round
     harness practice report             # scorecard across rounds
     harness serve [--port 8765]         # local dashboard at http://127.0.0.1:8765
@@ -75,6 +76,45 @@ def _lessons(args, settings: Settings) -> int:
         tag = "" if les["status"] == "active" else " [retired]"
         print(f"{les['id']}  used {les['uses']:>2}x  success {round(win_rate(les) * 100):>3}%{tag}\n"
               f"    {les['text']}\n    when: {les['applies_when']}")
+    return 0
+
+
+def _checks(args, settings: Settings) -> int:
+    from . import checks as checklib
+
+    store = Store(settings.db_path)
+    if args.ccmd == "add":
+        spec = {"pattern": args.pattern or "", "glob": args.glob or [], "path": args.path or "",
+                "contains": args.contains or [], "examples": {"bad": args.bad or [], "good": args.good or []}}
+        try:
+            cid = checklib.create(store, args.kind, spec, args.message, args.scope, args.applies_when or "",
+                                  args.stage or "", args.lesson, None, "added from the command line")
+        except checklib.CheckError as e:
+            print(f"Not added: {e}", file=sys.stderr)
+            return 1
+        c = store.check(cid)
+        print(f"Added check {cid} ({c['kind']}, {c['stage']}, {c['scope']}).")
+        return 0
+    if args.ccmd in ("retire", "restore"):
+        if not store.check(args.check_id):
+            print(f"No check {args.check_id}", file=sys.stderr)
+            return 1
+        store.set_check_status(args.check_id, "retired" if args.ccmd == "retire" else "active", None,
+                               "from the command line")
+        print(f"Check {args.check_id} {'retired' if args.ccmd == 'retire' else 'restored'}.")
+        return 0
+    rows = store.checks(None if getattr(args, "all", False) else "active")
+    if not rows:
+        print("No automatic checks yet. Add one with: harness checks add --help")
+    for c in rows:
+        sp = c["spec"]
+        what = (f"forbid /{sp['pattern']}/ in {', '.join(sp['glob'])}" if c["kind"] == "forbid"
+                else f"require {sp['path']}" + (f" mentioning {', '.join(sp['contains'])}" if sp["contains"] else "")
+                + (f" matching /{sp['pattern']}/" if sp["pattern"] else ""))
+        tag = "" if c["status"] == "active" else " [retired]"
+        print(f"{c['id']}  ran {c['runs']:>3}x  caught {c['catches']:>3}x  {c['stage']:<5}  {c['scope']}{tag}\n"
+              f"    {c['message']}\n    {what}" + (f"\n    when: {c['applies_when']}" if c["applies_when"] else "")
+              + (f"\n    lesson: {c['lesson_id']}" if c["lesson_id"] else ""))
     return 0
 
 
@@ -177,6 +217,31 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list recent tasks")
     ls = sub.add_parser("lessons", help="show the playbook of lessons")
     ls.add_argument("--all", action="store_true", help="include retired lessons")
+    ck = sub.add_parser("checks", help="automatic checks enforced after every executor run")
+    cks = ck.add_subparsers(dest="ccmd")
+    ckl = cks.add_parser("list", help="show checks")
+    ckl.add_argument("--all", action="store_true", help="include retired checks")
+    cka = cks.add_parser("add", help="add a check",
+                         description="Examples:\n"
+                         "  harness checks add forbid -m \"Don't swallow errors with a bare except\" "
+                         "--pattern \"^\\s*except\\s*:\" --glob \"*.py\" --bad \"except:\" --good \"except ValueError:\"\n"
+                         "  harness checks add require -m \"Research answers go in answer.md with sources\" "
+                         "--path answer.md --contains http --applies-when research",
+                         formatter_class=argparse.RawDescriptionHelpFormatter)
+    cka.add_argument("kind", choices=["forbid", "require"])
+    cka.add_argument("-m", "--message", required=True, help="the rule in words, shown to the executor when it fails")
+    cka.add_argument("--pattern", help="regular expression (forbid: must not match; require: must match)")
+    cka.add_argument("--glob", action="append", help="forbid: file pattern to search, e.g. *.py (repeatable)")
+    cka.add_argument("--path", help="require: file that must exist, relative to the working folder")
+    cka.add_argument("--contains", action="append", help="require: word the file must mention (repeatable)")
+    cka.add_argument("--scope", default="global", help="'global' (default) or 'project:<folder>'")
+    cka.add_argument("--applies-when", help="keywords the task goal must share; default: every task")
+    cka.add_argument("--stage", choices=["probe", "final"], help="when to run it (default: forbid=probe, require=final)")
+    cka.add_argument("--lesson", help="id of the lesson this check enforces")
+    cka.add_argument("--bad", action="append", help="example the check must flag (repeatable)")
+    cka.add_argument("--good", action="append", help="example the check must allow (repeatable)")
+    for name in ("retire", "restore"):
+        cks.add_parser(name, help=f"{name} a check").add_argument("check_id")
     d = sub.add_parser("doctor", help="check that Claude and Antigravity are set up")
     d.add_argument("--quick", action="store_true", help="skip the test call to Claude")
     pr = sub.add_parser("practice", help="graded practice rounds and the scorecard")
@@ -223,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "lessons":
         return _lessons(args, settings)
+    if args.cmd == "checks":
+        return _checks(args, settings)
     if args.cmd == "show":
         return _show(args, settings)
     return _list(args, settings)

@@ -17,13 +17,19 @@ Level 2 (cross-task) wraps around it, see `learning.py`:
     Reflect after the task, Claude reviews the trace
     Update  Claude edits the playbook of lessons
 
+Automatic checks (see `checks.py`) gate every Probe: after each executor run
+the harness runs the rules that apply, and a failure goes straight back to the
+executor without asking Claude. They run once more over the whole task at the end.
+
 Every step is written to the Store, which is what the dashboard shows.
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
+from . import checks as checklib
 from . import learning
 from .config import Settings
 from .executor import Executor
@@ -44,6 +50,7 @@ class Harness:
         self.store = store
         self.orch = orchestrator
         self.exec = executor
+        self._goal = ""  # the task's top-level goal; checks match against it
 
     async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None,
                        grader=None) -> tuple[str, NodeResult]:
@@ -53,12 +60,18 @@ class Harness:
         # The dashboard creates the task row first so it can return the id right away.
         task_id = task_id or self.store.create_task(goal, cwd)
         self.store.log(task_id, None, "harness", "task_start", {"goal": goal, "cwd": cwd})
+        self._goal = goal
+        task_before = await self._snapshot(cwd)
         try:
             res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd)
         except Exception as e:
             self.store.log(task_id, None, "harness", "error", {"error": f"{type(e).__name__}: {e}"})
             self.store.finish_task(task_id, "failed", str(e))
             raise
+        # --- final gate: every applicable check over everything the task changed ---
+        final = await self._gate(task_id, None, cwd, task_before, stages=("probe", "final"), attempt=None)
+        if final is not None and not final[0] and res.passed:
+            res = NodeResult(res.goal, res.result + "\n\n" + final[1], False)
         self_passed = res.passed
         if grader is not None:
             try:
@@ -98,6 +111,31 @@ class Harness:
         except Exception as e:
             self.store.log(task_id, None, "harness", "error", {"error": f"learning failed: {type(e).__name__}: {e}"})
 
+    # --- automatic checks ---------------------------------------------------------
+    async def _snapshot(self, cwd):
+        if not cwd or not checklib.applicable(self.store.checks("active"), self._goal, cwd):
+            return None
+        return await asyncio.to_thread(checklib.snapshot, cwd)
+
+    async def _gate(self, task_id, node, cwd, before, stages, attempt):
+        """Run the checks for these stages on files changed since `before`.
+        Returns None if there was nothing to check, else (passed, feedback)."""
+        if before is None:
+            return None
+        todo = [c for c in checklib.applicable(self.store.checks("active"), self._goal, cwd) if c["stage"] in stages]
+        if not todo:
+            return None
+        after = await asyncio.to_thread(checklib.snapshot, cwd)
+        files = checklib.changed(before, after)
+        results = await asyncio.to_thread(checklib.run_checks, todo, cwd, files)
+        self.store.count_check_runs([(r.check_id, r.passed) for r in results])
+        passed = all(r.passed for r in results)
+        self.store.log(task_id, node, "harness", "gate", {
+            "attempt": attempt, "stage": "probe" if attempt is not None else "final", "passed": passed,
+            "changed": files[:50], "results": [r.as_dict() for r in results],
+        })
+        return passed, "" if passed else checklib.feedback(results)
+
     async def _solve(self, task_id, parent_id, goal, context, depth, cwd) -> NodeResult:
         node = self.store.create_node(task_id, parent_id, depth, goal)
         log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
@@ -110,13 +148,19 @@ class Harness:
             log("harness", "recall", {"lessons": [{"id": x["id"], "text": x["text"]} for x in recalled]})
 
         # --- Propose -----------------------------------------------------------
+        lessons = learning.format_lessons(recalled)
+        enforced = checklib.applicable(self.store.checks("active"), self._goal, cwd)
+        if enforced:
+            lessons += ("\n" if lessons else "") + (
+                "These rules are enforced by automatic checks after every executor run; "
+                "include them in executor instructions:\n" + checklib.describe(enforced))
         proposal = await self.orch.propose(goal, context, depth, self.s.max_depth, self.s.max_subtasks,
-                                           lessons=learning.format_lessons(recalled))
+                                           lessons=lessons)
         self.store.set_node_kind(node, proposal.kind)
         log("orchestrator", "propose", proposal.model_dump())
 
         if proposal.kind == "atomic":
-            res = await self._probe(task_id, node, goal, proposal, cwd)
+            res = await self._probe(task_id, node, goal, proposal, cwd, whole_task=depth == 0)
         else:
             # --- Recurse into sub-goals, then Compose ---------------------------
             children: list[NodeResult] = []
@@ -136,8 +180,11 @@ class Harness:
         self.store.finish_node(node, "succeeded" if res.passed else "failed", res.result)
         return res
 
-    async def _probe(self, task_id, node, goal, proposal, cwd) -> NodeResult:
+    async def _probe(self, task_id, node, goal, proposal, cwd, whole_task=False) -> NodeResult:
         log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
+        # when this one step is the whole task, "final" checks can run here too, with retries
+        stages = ("probe", "final") if whole_task else ("probe",)
+        before = await self._snapshot(cwd)
         session_id = None
         last_summary = ""
         last_feedback = ""
@@ -156,7 +203,16 @@ class Harness:
                 "attempt": attempt, "output": out.output, "session_id": session_id, "is_error": out.is_error,
             })
 
-            check = await self.orch.check(goal, proposal, out.output)
+            gate = await self._gate(task_id, node, cwd, before, stages, attempt)
+            if gate is not None and not gate[0]:
+                # a known rule is broken: back to the executor without asking Claude
+                last_feedback = gate[1]
+                last_summary = f"{out.output[:1000]}\n\n{gate[1]}"
+                continue
+            output = out.output
+            if gate is not None:
+                output += "\n\n[harness] All automatic checks passed on the changed files."
+            check = await self.orch.check(goal, proposal, output)
             log("orchestrator", "check", {"attempt": attempt, **check.model_dump()})
             if check.passed:
                 return NodeResult(goal, check.summary or out.output, True)

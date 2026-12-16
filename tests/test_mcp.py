@@ -61,7 +61,7 @@ def test_tools_are_listed(dashboard):
 
     names = {t.name for t in asyncio.run(go())}
     assert {"start_task", "task_status", "list_tasks", "find_lessons", "add_lesson", "retire_lesson",
-            "start_practice_round", "scorecard", "harness_info"} <= names
+            "start_practice_round", "scorecard", "harness_info", "list_checks", "add_check", "retire_check"} <= names
 
 
 def test_start_task_returns_at_once_then_status_reports_progress(dashboard):
@@ -122,3 +122,25 @@ def test_unknown_task_is_a_readable_tool_error(dashboard):
 
     r = asyncio.run(go())
     assert r.is_error and "No such task" in r.content[0].text
+
+
+def test_add_list_retire_check(dashboard):
+    mcp = build_server(HarnessAPI(dashboard, autostart=False))
+    c = call(mcp, "add_check", kind="forbid", message="No print debugging", pattern=r"^\s*print\(",
+             glob=["*.py"], bad_examples=["print(x)"], good_examples=["log.info(x)"])
+    assert c["stage"] == "probe"
+    assert [x["id"] for x in call(mcp, "list_checks")] == [c["id"]]
+    assert call(mcp, "retire_check", check_id=c["id"])["status"] == "retired"
+    assert call(mcp, "list_checks") == []
+
+
+def test_add_check_explains_a_rejected_rule(dashboard):
+    mcp = build_server(HarnessAPI(dashboard, autostart=False))
+
+    async def go():
+        async with Client(mcp) as c:
+            return await c.call_tool("add_check", {"kind": "forbid", "message": "m", "pattern": "foo",
+                                                   "bad_examples": ["bar"]})
+
+    r = asyncio.run(go())
+    assert r.is_error and "self-test failed" in r.content[0].text
