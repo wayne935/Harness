@@ -36,6 +36,11 @@ follow them when you plan or write the goal.
 - `add_lesson` only for a rule the user states ("from now on, always ..."). Repeat
   the rule back before adding it.
 - `retire_lesson` when the user says a lesson is wrong, or a task failed because of it.
+- `add_check` when a rule keeps being broken and a program can check it: a pattern that
+  must not appear in changed files (`forbid`), or a file that must exist (`require`).
+  Pass a bad and a good example so the rule is tested before it is saved, link the
+  lesson it enforces, and confirm the exact rule with the user first. `list_checks`
+  shows how often each check caught something; `retire_check` stops one.
 - `start_practice_round` runs the graded suite in the background. Afterwards,
   `scorecard` shows pass rate, executor runs, overconfidence and playbook size per round.
   Compare the last two rounds and point out tasks that flipped.

@@ -95,6 +95,11 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
         elif ph == "compose":
             lines.append(f"{ind}COMPOSE: {'PASS' if p['passed'] else 'FAIL'} - {p['result'][:500]}"
                          + (f" | gaps: {p['gaps']}" if p["gaps"] else ""))
+        elif ph == "gate":
+            where = f"#{p['attempt']}" if p["attempt"] is not None else "(final, whole task)"
+            fails = [r for r in p["results"] if not r["passed"]]
+            lines.append(f"{ind}AUTO-CHECKS {where}: " + ("PASS" if p["passed"] else "FAIL - " + "; ".join(
+                f"[{r['check_id']}] {r['message']} ({', '.join(r['hits'][:2])})" for r in fails)))
         elif ph == "error":
             lines.append(f"{ind}ERROR: {p['error']}")
         elif ph == "grade":
