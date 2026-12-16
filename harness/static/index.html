@@ -313,10 +313,15 @@ function eventRow(e) {
       break;
     case "update": {
       const a = p.applied, parts = [];
-      for (const [k, w] of [["add", "new"], ["reinforce", "reinforced"], ["revise", "revised"], ["retire", "retired"]])
-        if (a[k].length) parts.push(`${a[k].length} ${w}`);
+      for (const [k, w] of [["add", "new"], ["reinforce", "reinforced"], ["revise", "revised"], ["retire", "retired"],
+                            ["promote", "promoted to a check"], ["demote", "check removed"]])
+        if ((a[k] || []).length) parts.push(`${a[k].length} ${w}`);
       label = "updated playbook"; text = parts.length ? parts.join(", ") : "No changes";
-      detail = p.ops.map((o) => `${o.action}${o.lesson_id ? " " + o.lesson_id : ""}: ${o.text || ""}${o.reason ? "\n  why: " + o.reason : ""}`).join("\n\n") || null;
+      const fmtCheck = (c) => c ? `\n  check: ${c.kind} ${c.kind === "forbid" ? "/" + c.pattern + "/ in " + c.glob.join(", ") : c.path} - ${c.message}` : "";
+      detail = p.ops.map((o) => `${o.action}${o.lesson_id ? " " + o.lesson_id : ""}: ${o.text || ""}${fmtCheck(o.check)}${o.reason ? "\n  why: " + o.reason : ""}`).join("\n\n");
+      const refused = (a.skipped || []).filter((x) => x.why);
+      if (refused.length) detail += "\n\nNot applied:\n" + refused.map((x) => `• ${x.action} ${x.lesson_id || ""}: ${x.why}`).join("\n");
+      detail = detail || null;
       break;
     }
     case "grade": label = `objective grade · ${p.passed ? "pass" : "fail"}`; bad = !p.passed;
@@ -367,6 +372,8 @@ async function renderLessons() {
     m.append(statusChip(l.status === "active" ? "active" : "retired"), el("span", "chip agy", `used ${l.uses}×`),
              el("span", "chip", `success ${Math.round(l.win_rate * 100)}%`), bar);
     if (l.reinforced) m.append(el("span", "chip claude", `reinforced ${l.reinforced}×`));
+    for (const ch of (l.checks || []).filter((x) => x.status === "active"))
+      m.append(el("span", "chip harness", `enforced by check · caught ${ch.catches}×`));
     const btn = el("button", "", l.status === "active" ? "Retire" : "Restore");
     btn.onclick = async () => {
       btn.disabled = true;
@@ -384,6 +391,42 @@ async function renderLessons() {
       h.append(row);
     }
     d.append(h); c.append(d); list.append(c);
+  }
+  main.append(list);
+  await renderChecks(main);
+}
+
+async function renderChecks(main) {
+  const checks = await api("/api/checks");
+  const h2 = el("h2", "", "Automatic checks"); h2.style.marginTop = "28px";
+  main.append(h2, el("p", "hint", "Lessons made mechanical. After every Antigravity run the harness runs the checks that apply, on the files that changed, and sends failures straight back. Reflection promotes a lesson to a check when words alone did not stop the same mistake; you can also add them with \"harness checks add\"."));
+  if (!checks.length) { main.append(el("div", "empty", "No checks yet.")); return; }
+  const list = el("div", "lessons");
+  for (const c of checks) {
+    const sp = c.spec, card = el("div", "lesson " + c.status);
+    const what = c.kind === "forbid" ? `forbid /${sp.pattern}/ in ${sp.glob.join(", ")}`
+      : `require ${sp.path}` + (sp.contains.length ? ` mentioning ${sp.contains.join(", ")}` : "") + (sp.pattern ? ` matching /${sp.pattern}/` : "");
+    card.append(el("div", "text", c.message), el("div", "when", what + ` · ${c.scope}` + (c.applies_when ? ` · when: ${c.applies_when}` : "")));
+    const m = el("div", "meta");
+    const promoted = c.history.some((h) => h.action === "add" && h.task_id);
+    m.append(statusChip(c.status === "active" ? "active" : "retired"), el("span", "chip agy", `ran ${c.runs}×`),
+             el("span", "chip", `caught ${c.catches}×`), el("span", "chip " + (promoted ? "claude" : "harness"), promoted ? "from reflection" : "added by hand"));
+    const btn = el("button", "", c.status === "active" ? "Retire" : "Restore");
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try { await api(`/api/checks/${c.id}/${c.status === "active" ? "retire" : "restore"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); }
+      catch (e) { console.error(e); }
+      renderLessons();
+    };
+    m.append(btn); card.append(m);
+    const d = el("details"); d.append(el("summary", "", `history (${c.history.length})`));
+    const h = el("div", "hist");
+    for (const e of c.history) {
+      const row = el("div"); row.append(document.createTextNode(`${clock(e.ts)} · ${e.action}${e.detail ? " · " + e.detail : ""}`));
+      if (e.task_id) { row.append(document.createTextNode(" · ")); const a = el("a", "", "task"); a.href = "#task=" + e.task_id; a.onclick = (ev) => { ev.preventDefault(); select(e.task_id); }; row.append(a); }
+      h.append(row);
+    }
+    d.append(h); card.append(d); list.append(card);
   }
   main.append(list);
 }

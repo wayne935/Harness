@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 
+from . import checks as checklib
 from .orchestrator import LessonOp, Reflection
 from .store import Store
 
@@ -58,12 +59,20 @@ def recall(store: Store, goal: str, limit: int) -> list[dict]:
     return [les for _, les in scored[:limit]]
 
 
-def format_lessons(lessons: list[dict]) -> str:
-    return "\n".join(
-        f"- [{les['id']}] {les['text']} (when: {les['applies_when']}; "
-        f"used {les['uses']}x, success {round(win_rate(les) * 100)}%)"
-        for les in lessons
-    )
+def format_lessons(lessons: list[dict], checks: list[dict] | None = None) -> str:
+    """Lessons as Claude sees them. With `checks`, each lesson says whether a check enforces it."""
+    by_lesson: dict[str, list[dict]] = {}
+    for c in checks or []:
+        if c["lesson_id"]:
+            by_lesson.setdefault(c["lesson_id"], []).append(c)
+    out = []
+    for les in lessons:
+        line = (f"- [{les['id']}] {les['text']} (when: {les['applies_when']}; used {les['uses']}x, "
+                f"success {round(win_rate(les) * 100)}%, reinforced {les['reinforced']}x)")
+        for c in by_lesson.get(les["id"], []):
+            line += f"\n    ENFORCED by check [{c['id']}] ({c['kind']}, ran {c['runs']}x, caught {c['catches']}x)"
+        out.append(line)
+    return "\n".join(out)
 
 
 def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: int = 1500) -> str:
@@ -124,23 +133,92 @@ def score_recalled(store: Store, task_id: str, succeeded: bool, retire_after: in
         if les["status"] == "active" and uses >= retire_after and win_rate(les) < retire_below:
             store.update_lesson(lid, task_id, "retire", f"auto: success {round(win_rate(les) * 100)}% after {uses} uses",
                                 status="retired")
+            store.retire_checks_for_lesson(lid, task_id, "its lesson was auto-retired")
             retired.append(lid)
     return retired
 
 
-def apply_updates(store: Store, task_id: str, ops: list[LessonOp], max_new: int = 3) -> dict:
-    """Apply Claude's playbook edits. Unknown ids are skipped, and new lessons are capped per task."""
-    applied = {"add": [], "reinforce": [], "revise": [], "retire": [], "skipped": []}
+def promotion_evidence(store: Store, task_id: str, les: dict, passed: bool) -> str | None:
+    """Why this lesson has earned a check, or None if it hasn't (yet).
+
+    A lesson is promoted only when words alone visibly failed to prevent a mistake:
+      - it was recalled for this task, and the task still failed or needed retries, or
+      - reflections have confirmed it at least twice (the mistake keeps coming up), or
+      - the team thought it passed but the objective grade said FAIL.
+    """
+    events = store.events(task_id)
+    if les["id"] in store.task_lesson_ids(task_id):
+        retries = sum(1 for e in events if e["phase"] in ("check", "gate") and not e["payload"]["passed"])
+        if not passed:
+            return "recalled on this task, and the task still failed"
+        if retries:
+            return f"recalled on this task, and it still needed {retries} retr{'y' if retries == 1 else 'ies'}"
+    if les["reinforced"] >= 2:
+        return f"reinforced {les['reinforced']} times"
+    if any(e["phase"] == "grade" and e["payload"]["self_passed"] and not e["payload"]["passed"] for e in events):
+        return "the team thought it passed, but the objective grade said FAIL"
+    return None
+
+
+def _promote(store: Store, task_id: str, op: LessonOp, les: dict, ctx: dict) -> tuple[str | None, str]:
+    """Try to turn a lesson into a check. Returns (check_id, why) or (None, reason it was refused)."""
+    if not op.check:
+        return None, "promote without a check"
+    if les["status"] != "active":
+        return None, "lesson is retired"
+    if any(c["lesson_id"] == les["id"] for c in store.checks("active")):
+        return None, "lesson already has an active check"
+    why = promotion_evidence(store, task_id, les, ctx.get("passed", False))
+    if not why:
+        return None, "not enough evidence yet: words have not visibly failed for this lesson"
+    ch = op.check
+    if not ch.bad_examples or not ch.good_examples:
+        return None, "a promoted check needs at least one bad and one good example"
+    cwd = ctx.get("cwd")
+    if ch.scope == "project" and not cwd:
+        return None, "project scope, but this task had no working folder"
+    spec = {"pattern": ch.pattern, "glob": ch.glob, "path": ch.path, "contains": ch.contains,
+            "examples": {"bad": ch.bad_examples, "good": ch.good_examples}}
+    try:
+        spec, stage, scope = checklib.normalize(ch.kind, spec, "", f"project:{cwd}" if ch.scope == "project" else "global")
+    except checklib.CheckError as e:
+        return None, str(e)
+    # A check must not block work that was objectively fine: replay it on this task's result.
+    if ctx.get("passed") and cwd and ctx.get("changed") is not None:
+        probe = {"id": "new", "kind": ch.kind, "spec": spec, "message": ch.message}
+        r = checklib.run_check(probe, cwd, ctx["changed"])
+        if not r.passed:
+            return None, "it would have failed this task, which passed: " + "; ".join(r.hits[:2])
+    try:
+        cid = checklib.create(store, ch.kind, spec, ch.message, scope, ch.applies_when, stage, les["id"], task_id,
+                              f"promoted by reflection: {why}. {op.reason}")
+    except checklib.CheckError as e:
+        return None, str(e)
+    store.update_lesson(les["id"], task_id, "promote", f"enforced by check {cid}: {why}")
+    return cid, why
+
+
+def apply_updates(store: Store, task_id: str, ops: list[LessonOp], max_new: int = 3, ctx: dict | None = None,
+                  max_promote: int = 1) -> dict:
+    """Apply Claude's playbook edits. Unknown ids are skipped, and new lessons are capped per task.
+
+    `ctx` describes the finished task for promotions: {"passed", "cwd", "changed"}."""
+    ctx = ctx or {}
+    applied = {"add": [], "reinforce": [], "revise": [], "retire": [], "promote": [], "demote": [], "skipped": []}
+
+    def skip(op, why):
+        applied["skipped"].append({**op.model_dump(), "why": why})
+
     for op in ops:
         if op.action == "add":
             if len(applied["add"]) >= max_new or not op.text.strip():
-                applied["skipped"].append(op.model_dump())
+                skip(op, "too many new lessons" if op.text.strip() else "empty text")
                 continue
             applied["add"].append(store.add_lesson(op.text.strip(), op.applies_when.strip(), task_id, op.reason))
             continue
         les = store.lesson(op.lesson_id)
         if not les:
-            applied["skipped"].append(op.model_dump())
+            skip(op, "unknown lesson id")
             continue
         if op.action == "reinforce":
             store.update_lesson(les["id"], task_id, "reinforce", op.reason, reinforced=les["reinforced"] + 1)
@@ -149,8 +227,27 @@ def apply_updates(store: Store, task_id: str, ops: list[LessonOp], max_new: int 
                                 text=op.text.strip(), applies_when=op.applies_when.strip() or les["applies_when"])
         elif op.action == "retire" and les["status"] == "active":
             store.update_lesson(les["id"], task_id, "retire", op.reason, status="retired")
+            store.retire_checks_for_lesson(les["id"], task_id, "its lesson was retired")
+        elif op.action == "promote":
+            if len(applied["promote"]) >= max_promote:
+                skip(op, "one promotion per task")
+                continue
+            cid, why = _promote(store, task_id, op, les, ctx)
+            if not cid:
+                skip(op, why)
+                continue
+            applied["promote"].append(cid)
+            continue
+        elif op.action == "demote":
+            ids = store.retire_checks_for_lesson(les["id"], task_id, f"demoted by reflection: {op.reason}")
+            if not ids:
+                skip(op, "lesson has no active check")
+                continue
+            store.update_lesson(les["id"], task_id, "demote", f"check {', '.join(ids)} retired: {op.reason}")
+            applied["demote"].extend(ids)
+            continue
         else:
-            applied["skipped"].append(op.model_dump())
+            skip(op, "nothing to do")
             continue
         applied[op.action].append(les["id"])
     return applied
@@ -158,4 +255,5 @@ def apply_updates(store: Store, task_id: str, ops: list[LessonOp], max_new: int 
 
 __all__ = [
     "Reflection", "tokens", "win_rate", "recall", "format_lessons", "build_trace", "score_recalled", "apply_updates",
+    "promotion_evidence",
 ]

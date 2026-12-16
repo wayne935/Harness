@@ -21,12 +21,14 @@ It follows a two-level recursion:
   - **Reflect:** after a task finishes, Claude reads a compact trace of it (proposals, executor output, failed checks, retries) and notes what went well and what went wrong.
   - **Update:** in the same step Claude edits the playbook: *add* new lessons (max 3 per task), *reinforce* ones that proved right, *revise* ones that were half right, *retire* ones that misled.
   - A scoreboard sits on top of Claude's judgement: each recalled lesson counts a use, and a win if the task succeeded. Lessons with a success rate under 30% after 4 uses are retired automatically. You can also retire or restore any lesson by hand.
-- **Automatic checks: lessons a program enforces** (phase 1 built)
+- **Automatic checks: lessons a program enforces** (phases 1 and 2 built)
   - A lesson is advice in words, so it only works if the agents remember it. A **check** is the same rule made mechanical. After every Antigravity run, the harness runs the checks that apply (a second or two, no Claude call). If one fails, the run goes straight back to Antigravity with the failure, and Claude only judges output that already passes the known rules. All checks run once more over the whole task at the end.
   - `forbid`: a regular expression must not appear in files the executor **added or changed** (old code elsewhere doesn't fail the task, a new copy of a bad pattern does). `require`: a file must exist, optionally mentioning some words or matching a pattern.
   - Each check can carry bad and good examples; it is rejected on adding unless it flags every bad one and none of the good ones.
   - Scope: `global`, or `project:<folder>` for one repo; `applies_when` keywords limit it to matching task goals. Each check counts how often it ran and how often it caught something.
-  - For now you add checks by hand (`harness checks add`, or `add_check` from Claude Desktop). Next phase: the Reflect step proposes them itself when the same mistake keeps coming back.
+  - **Promotion:** in Reflect, Claude can *promote* a lesson to a check when words alone didn't stop the mistake. The harness only accepts it with evidence: the lesson was recalled on this task and the task still failed or needed retries, or reflections confirmed it twice, or the team thought it passed but the objective grade said FAIL. The check must come with bad and good examples that it passes, and is replayed on this task's own changes: if the task passed, a check that would have failed it is refused. At most one promotion per task. Refused promotions and why show under "details" on the task's "updated playbook" step.
+  - **Demotion:** Claude can *demote* a check that blocked good work (the lesson stays). Retiring a lesson, by hand, by Claude or automatically, retires its checks too.
+  - You can also add checks by hand (`harness checks add`, or `add_check` from Claude Desktop). The Lessons page lists every check with its runs, catches and history.
 
 Every step is written to a local SQLite log (`harness.db`): tasks, the tree of goal nodes, and a timeline of events. The local dashboard and the learning loop are built on top of it.
 
@@ -37,7 +39,7 @@ Every step is written to a local SQLite log (`harness.db`): tasks, the tree of g
 3. ✅ Learning loop: Reflect → Update, lessons fed into future Propose steps
 4. ✅ Practice tasks + scorecard to show the team improving
 5. ✅ Use it from Claude Desktop: an MCP server and a Skill, so you can chat in Desktop and hand work to the team
-6. Lessons into automatic checks: ✅ phase 1, the check engine and the gate after every executor run; next, Reflect promotes recurring lessons into checks by itself
+6. Lessons into automatic checks: ✅ phase 1, the check engine and the gate after every executor run; ✅ phase 2, Reflect promotes recurring lessons into checks (and demotes bad ones); next, command checks with your approval and scorecard metrics
 
 ## Setup on Windows (Claude and Antigravity subscriptions)
 
