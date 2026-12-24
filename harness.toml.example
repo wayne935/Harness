@@ -24,6 +24,9 @@ effort = "high"            # low, medium, high, xhigh, max. Lower is faster and 
 # max_depth = 2
 # max_attempts = 3
 # max_subtasks = 5
+# max_replans = 2               # new plans per split goal after a failure, and repair rounds at the end
+# claude_retries = 2            # then the task is paused; carry on with `harness resume <id>`
+# verify_timeout = 600          # seconds one run of a --verify command may take
 # learn = true
 # recall_limit = 8
 

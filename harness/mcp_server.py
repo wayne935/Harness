@@ -162,7 +162,7 @@ def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
         },
         "executor_runs": sum(e["phase"] == "probe_result" for e in events),
         "recent_events": [f"{e['actor']}/{e['phase']}: {_short(e['payload'], 200)}" for e in events[-recent:]],
-        "learning": _short(learned, 600) if learned else ("pending" if task["status"] != "running" else None),
+        "learning": _short(learned, 600) if learned else ("pending" if task["status"] not in ("running", "paused") else None),
         "dashboard": f"{url}/#task={task['id']}",
     }
 
@@ -196,6 +196,12 @@ def build_server(api: HarnessAPI) -> MCPServer:
     def task_status(task_id: str) -> dict:
         """Progress or result of a task: status, step counts, recent events, what the team learned."""
         return summarize_task(api.call("GET", f"/api/tasks/{urllib.parse.quote(task_id)}"), url)
+
+    @mcp.tool()
+    def resume_task(task_id: str) -> dict:
+        """Carry on with a paused task (for example after a usage limit reset). Finished steps are kept."""
+        r = api.call("POST", f"/api/tasks/{urllib.parse.quote(task_id)}/resume", {})
+        return {"task_id": r["task_id"], "dashboard": f"{url}/#task={r['task_id']}"}
 
     @mcp.tool()
     def list_tasks(limit: int = 10) -> list[dict]:

@@ -109,6 +109,16 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
             fails = [r for r in p["results"] if not r["passed"]]
             lines.append(f"{ind}AUTO-CHECKS {where}: " + ("PASS" if p["passed"] else "FAIL - " + "; ".join(
                 f"[{r['check_id']}] {r['message']} ({', '.join(r['hits'][:2])})" for r in fails)))
+        elif ph == "evidence":
+            lines.append(f"{ind}FILES CHANGED #{p['attempt']}: {len(p['added'])} added, {len(p['modified'])} modified, "
+                         f"{len(p['deleted'])} deleted: {', '.join((p['added'] + p['modified'] + p['deleted'])[:15])}")
+        elif ph == "verify":
+            lines.append(f"{ind}VERIFY COMMAND {p['command']}: {'PASS' if p['passed'] else 'FAIL - ' + p['output'][-500:]}")
+        elif ph == "replan":
+            lines.append(f"{ind}REPLAN ({p['action']}): {p['reason']} | because: {p['problem'][:300]}")
+            lines += [f"{ind}  new sub-goal: {s}" for s in p["subgoals"]]
+        elif ph == "repair":
+            lines.append(f"REPAIR ROUND {p['round']}: {p['problem'][:500]}")
         elif ph == "error":
             lines.append(f"{ind}ERROR: {p['error']}")
         elif ph == "grade":
@@ -148,7 +158,8 @@ def promotion_evidence(store: Store, task_id: str, les: dict, passed: bool) -> s
     """
     events = store.events(task_id)
     if les["id"] in store.task_lesson_ids(task_id):
-        retries = sum(1 for e in events if e["phase"] in ("check", "gate") and not e["payload"]["passed"])
+        retries = sum(1 for e in events if (e["phase"] in ("check", "gate") and not e["payload"]["passed"])
+                      or (e["phase"] == "verify" and e["payload"]["feedback"]))
         if not passed:
             return "recalled on this task, and the task still failed"
         if retries:

@@ -52,6 +52,12 @@ class Settings:
     max_depth: int = 2          # how many times a goal may be split into sub-goals
     max_attempts: int = 3       # probe retries per atomic step before giving up
     max_subtasks: int = 5       # cap on sub-goals per split
+    max_replans: int = 2        # new plans per split goal after a failure, and repair rounds at the end
+
+    # When Claude itself errors: retry a little, then pause the task so it can be resumed
+    claude_retries: int = 2
+    retry_delay: float = 5      # seconds before the first retry; four times longer each time after
+    verify_timeout: int = 600   # seconds one run of a task's verify command may take
 
     # Level 2 learning loop
     learn: bool = True          # reflect and update the playbook after each task
@@ -80,6 +86,9 @@ class Settings:
         ("max_depth", "HARNESS_MAX_DEPTH", "max_depth", int),
         ("max_attempts", "HARNESS_MAX_ATTEMPTS", "max_attempts", int),
         ("max_subtasks", "HARNESS_MAX_SUBTASKS", "max_subtasks", int),
+        ("max_replans", "HARNESS_MAX_REPLANS", "max_replans", int),
+        ("claude_retries", "HARNESS_CLAUDE_RETRIES", "claude_retries", int),
+        ("verify_timeout", "HARNESS_VERIFY_TIMEOUT", "verify_timeout", int),
         ("learn", "HARNESS_LEARN", "learn", _bool),
         ("recall_limit", "HARNESS_RECALL_LIMIT", "recall_limit", int),
         ("agy_command", "AGY_BRIDGE_COMMAND", "agy_bridge_command", split_command),

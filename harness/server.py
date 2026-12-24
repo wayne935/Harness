@@ -27,7 +27,7 @@ from . import checks as checklib
 from . import learning, practice
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
-from .loop import Harness
+from .loop import CannotResume, Harness, claim, pause
 from .orchestrator import Orchestrator, make_orchestrator
 from .store import Store
 
@@ -67,6 +67,7 @@ class NewTask(BaseModel):
     goal: str = Field(min_length=1)
     cwd: str | None = None
     mock: bool = False
+    verify: str = Field("", description="Command run in cwd to check the work; must exit 0")
 
 
 def create_app(
@@ -233,23 +234,48 @@ def create_app(
         if cwd and not os.path.isdir(cwd):
             raise HTTPException(400, f"Working directory does not exist: {cwd}")
 
-        task_id = store.create_task(body.goal, cwd)
-        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+        verify = body.verify.strip()
+        if verify and not cwd:
+            raise HTTPException(400, "A verify command needs a working folder to run in")
+
+        task_id = store.create_task(body.goal, cwd, {k: v for k, v in (("verify", verify), ("mock", body.mock)) if v})
+        launch(task_id, body.mock, lambda h: h.run_task(body.goal, cwd, task_id=task_id))
+        return {"task_id": task_id}
+
+    @app.post("/api/tasks/{task_id}/resume", status_code=202)
+    async def resume_task(task_id: str, request: Request):
+        """Carry on with a paused task."""
+        _guard_local(request)
+        task = store.task(task_id)
+        if not task:
+            raise HTTPException(404, "No such task")
+        mock = bool(task["options"].get("mock"))
+        if not mock and not settings.agy_command:
+            raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached.")
+        try:
+            claim(store, task_id)
+        except CannotResume as e:
+            raise HTTPException(409, str(e))
+        launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
+        return {"task_id": task_id}
+
+    def launch(task_id: str, mock: bool, go) -> None:
+        """Run a task in the background, with its own executor."""
+        executor = MockExecutor() if mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
 
         async def run():
             try:
                 async with executor:
-                    harness = Harness(settings, store, make_orch(), executor)
-                    await harness.run_task(body.goal, cwd, task_id=task_id)
-            except Exception as e:  # run_task already logged it; this catches executor startup errors
+                    await go(Harness(settings, store, make_orch(), executor))
+            except BaseException as e:  # the harness already paused it; this catches executor startup errors
                 if store.task(task_id)["status"] == "running":
-                    store.log(task_id, None, "harness", "error", {"error": f"{type(e).__name__}: {e}"})
-                    store.finish_task(task_id, "failed", str(e))
+                    pause(store, task_id, e)
+                if not isinstance(e, Exception):
+                    raise
 
         t = asyncio.create_task(run())
         app.state.running.add(t)
         t.add_done_callback(app.state.running.discard)
-        return {"task_id": task_id}
 
     return app
 
