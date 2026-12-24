@@ -136,6 +136,7 @@ nav button.on { background: var(--bg); color: var(--ink); font-weight: 600; }
     <form id="newtask">
       <textarea id="goal" placeholder="What should the team do?" required></textarea>
       <input type="text" id="cwd" placeholder="Working folder (optional), e.g. ~/projects/demo">
+      <input type="text" id="verify" placeholder="Verify command (optional), e.g. python -m pytest -q" title="Run in the working folder after each step. It must exit 0 for the task to pass.">
       <label class="check"><input type="checkbox" id="mock"> Mock executor (no Antigravity)</label>
       <button id="go">Run</button>
       <div class="err" id="formerr"></div>
@@ -149,7 +150,7 @@ nav button.on { background: var(--bg); color: var(--ink); font-weight: 600; }
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const ACTOR = { orchestrator: ["claude", "Claude"], executor: ["agy", "Antigravity"], harness: ["", "harness"] };
-const STATUS = { succeeded: "ok", failed: "bad", running: "run", active: "ok" };
+const STATUS = { succeeded: "ok", failed: "bad", running: "run", paused: "run", active: "ok" };
 
 let scoreRunning = false;
 let selected = null, view = null, nodeFilter = null, timer = null, page = "tasks";
@@ -235,6 +236,16 @@ function render() {
   const m = el("div", "meta");
   m.append(statusChip(task.status), el("span", "", "id " + task.id), el("span", "", "started " + clock(task.created_at)), el("span", "", "took " + dur(task.created_at, task.finished_at)));
   if (task.cwd) m.append(el("span", "", "in " + task.cwd));
+  if (task.options.verify) m.append(el("span", "", "verify: " + task.options.verify));
+  if (task.status === "paused") {
+    const b = el("button", "", "Resume"), err = el("span", "err");
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await api(`/api/tasks/${task.id}/resume`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); refresh(); }
+      catch (e) { err.textContent = e.message; b.disabled = false; }
+    };
+    m.append(b, err);
+  }
   head.append(m);
   if (task.result) head.append(el("div", "result", task.result));
   main.append(head);
@@ -255,7 +266,7 @@ function render() {
       const d = el("div", `node ${n.status}${nodeFilter === n.id ? " sel" : ""}`);
       const top = el("div", "top");
       top.append(statusChip(n.status));
-      if (n.kind) top.append(el("span", "chip claude", n.kind === "split" ? "split" : "atomic"));
+      if (n.kind) top.append(el("span", "chip claude", n.kind));
       if (probes[n.id]) top.append(el("span", "chip agy", `${probes[n.id]} run${probes[n.id] > 1 ? "s" : ""}`));
       d.append(top, el("div", "g", n.goal));
       if (proposals[n.id]) d.append(el("div", "a", proposals[n.id].approach));
@@ -302,6 +313,20 @@ function eventRow(e) {
     case "compose":
       label = `composed · ${p.passed ? "pass" : "fail"}`; bad = !p.passed; text = clip(p.result);
       detail = p.result + (p.gaps ? "\n\nGaps:\n" + p.gaps : ""); break;
+    case "evidence": {
+      const n = p.added.length + p.modified.length + p.deleted.length;
+      label = `files changed · ${n}`; bad = false;
+      text = n ? `${p.added.length} added, ${p.modified.length} modified, ${p.deleted.length} deleted since this step began.` : "Nothing in the working folder changed.";
+      detail = p.text; break;
+    }
+    case "verify": label = `verify command · ${p.passed ? "pass" : "fail"}`; bad = !p.passed;
+      text = p.command + (p.exit == null ? " · timed out" : ` · exit ${p.exit}`); detail = p.output; break;
+    case "replan": label = `replanned · ${{ continue: "carry on", replace: "new sub-goals", stop: "stop" }[p.action]}`; bad = p.action === "stop";
+      text = p.reason; detail = (p.subgoals.length ? "New sub-goals:\n" + p.subgoals.map((s, i) => `${i + 1}. ${s}`).join("\n") + "\n\n" : "") + "Because:\n" + p.problem; break;
+    case "repair": label = `repair round ${p.round}`; text = "The final checks found problems. Sending them back to Antigravity."; detail = p.problem; break;
+    case "retry": label = "Claude call failed, retrying"; text = p.error; bad = true; break;
+    case "paused": label = "paused"; text = p.error; bad = true; break;
+    case "resume": label = "resumed"; break;
     case "error": label = "error"; text = p.error; bad = true; break;
     case "recall":
       label = `recalled ${p.lessons.length} lesson${p.lessons.length > 1 ? "s" : ""}`;
@@ -525,7 +550,7 @@ $("#newtask").onsubmit = async (ev) => {
   try {
     const { task_id } = await api("/api/tasks", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ goal: $("#goal").value.trim(), cwd: $("#cwd").value.trim() || null, mock: $("#mock").checked }),
+      body: JSON.stringify({ goal: $("#goal").value.trim(), cwd: $("#cwd").value.trim() || null, verify: $("#verify").value.trim(), mock: $("#mock").checked }),
     });
     $("#goal").value = "";
     select(task_id);

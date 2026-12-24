@@ -5,7 +5,7 @@ from pathlib import Path
 from harness.config import Settings
 from harness.executor import AgyBridgeExecutor, MockExecutor
 from harness.loop import Harness
-from harness.orchestrator import Check, Composition, LessonOp, Proposal, Reflection
+from harness.orchestrator import Check, Composition, LessonOp, Proposal, Reflection, Replan
 from harness.store import Store
 
 
@@ -16,6 +16,9 @@ class ScriptedOrchestrator:
         self.check_results = list(check_results)
         self.reflections = list(reflections or [])
         self.seen_lessons: list[str] = []
+        self.evidence: list[str] = []
+        self.replans: list[Replan] = []  # scripted answers; default: carry on
+        self.problems: list[str] = []
         self.reflect_inputs: list[tuple[str, str]] = []
 
     async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons=""):
@@ -26,13 +29,18 @@ class ScriptedOrchestrator:
         return Proposal(approach="just do it", kind="atomic", instructions=f"do {goal}",
                         success_criteria=["it is done"], subgoals=[])
 
-    async def check(self, goal, proposal, output):
+    async def check(self, goal, proposal, output, evidence=""):
+        self.evidence.append(evidence)
         ok = self.check_results.pop(0) if self.check_results else True
         return Check(passed=ok, summary=f"summary of {goal}", feedback="" if ok else "fix it")
 
     async def compose(self, goal, children):
         return Composition(passed=all(ok for _, _, ok in children),
                            result=" + ".join(r for _, r, _ in children), gaps="")
+
+    async def replan(self, goal, approach, children, problem, remaining, max_subtasks, can_replace):
+        self.problems.append(problem)
+        return self.replans.pop(0) if self.replans else Replan(action="continue", reason="independent", subgoals=[])
 
     async def reflect(self, trace, lessons):
         self.reflect_inputs.append((trace, lessons))

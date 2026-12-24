@@ -4,13 +4,18 @@
         proposal = Propose(goal)
         if proposal is atomic:
             repeat up to max_attempts:
-                output = executor runs proposal.instructions        (Probe)
-                check  = orchestrator checks output vs criteria
+                output   = executor runs proposal.instructions      (Probe)
+                evidence = the harness looks at what really changed, and runs your verify command
+                check    = orchestrator checks output and evidence vs criteria
                 if passed: return output
                 else: executor gets the feedback as a follow-up
         else (split):
             results = [solve(sub, depth + 1) for sub in subgoals]  (recursion)
-            return Compose(goal, results)
+                      when one fails: Replan (carry on, new sub-goals, or stop)
+            return Compose(goal, results); if gaps remain: Replan again
+
+    At the end the automatic checks and the verify command run over the whole task.
+    What they find goes back to the executor as a repair step.
 
 Level 2 (cross-task) wraps around it, see `learning.py`:
     Recall  relevant lessons are handed to every Propose
@@ -19,22 +24,41 @@ Level 2 (cross-task) wraps around it, see `learning.py`:
 
 Automatic checks (see `checks.py`) gate every Probe: after each executor run
 the harness runs the rules that apply, and a failure goes straight back to the
-executor without asking Claude. They run once more over the whole task at the end.
+executor without asking Claude.
 
-Every step is written to the Store, which is what the dashboard shows.
+Every step is written to the Store, which is what the dashboard shows. It is also
+what makes a task resumable: if Claude or Antigravity can't be reached (say, a usage
+limit), the task is paused, and `resume_task` walks the same code again, taking every
+decision already in the log from there instead of asking for it a second time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
+import re
 from dataclasses import dataclass
 
 from . import checks as checklib
-from . import learning
+from . import evidence, learning
 from .config import Settings
-from .executor import Executor
-from .orchestrator import Orchestrator
+from .executor import ExecResult, Executor
+from .orchestrator import Composition, Orchestrator, Proposal, Replan
 from .store import Store
+
+MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
+
+# Claude errors where trying again in a few seconds can't help
+_NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|declined",
+                       re.IGNORECASE)
+
+
+class ExecutorUnavailable(RuntimeError):
+    """Antigravity keeps erroring; pausing beats burning through the rest of the plan."""
+
+
+class CannotResume(ValueError):
+    """The task can't be resumed. The message says why."""
 
 
 @dataclass
@@ -44,6 +68,18 @@ class NodeResult:
     passed: bool
 
 
+@dataclass
+class ProbeState:
+    """Where an atomic step stands, read back from its events."""
+    attempts: int = 0                  # finished executor runs that were judged or await judging
+    session_id: str | None = None
+    feedback: str = ""
+    summary: str = ""
+    pending: ExecResult | None = None  # a run that finished but was not judged yet
+    interrupted: bool = False          # a run was started and its result never arrived
+    passed: str | None = None          # the summary, if the step already passed
+
+
 class Harness:
     def __init__(self, settings: Settings, store: Store, orchestrator: Orchestrator, executor: Executor):
         self.s = settings
@@ -51,36 +87,48 @@ class Harness:
         self.orch = orchestrator
         self.exec = executor
         self._goal = ""  # the task's top-level goal; checks match against it
+        self._verify = ""  # the task's verify command
 
     async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None,
-                       grader=None) -> tuple[str, NodeResult]:
+                       grader=None, verify: str | None = None) -> tuple[str, NodeResult]:
         """Solve a goal. `grader`, if given, is an async fn(task_id, result) -> (passed, notes)
         that checks the work objectively (tests, files). Its verdict, not Claude's, decides the
-        task's status and is what the learning loop learns from."""
+        task's status and is what the learning loop learns from.
+
+        `verify` is a shell command from the user (never from an agent) that must exit 0 for the
+        task to succeed."""
         # The dashboard creates the task row first so it can return the id right away.
-        task_id = task_id or self.store.create_task(goal, cwd)
+        task_id = task_id or self.store.create_task(goal, cwd, {"verify": verify} if verify else None)
         self.store.log(task_id, None, "harness", "task_start", {"goal": goal, "cwd": cwd})
-        self._goal = goal
-        # snapshot when checks apply, or when learning may want to replay a new check on this task's changes
-        task_before = await self._snapshot(cwd, always=self.s.learn)
+        return await self._drive(task_id, grader)
+
+    async def resume_task(self, task_id: str, force: bool = False, claimed: bool = False) -> tuple[str, NodeResult]:
+        """Carry on with a paused task where it stopped. `claimed`: the caller already called claim()."""
+        if not claimed:
+            claim(self.store, task_id, force)
+        self.store.log(task_id, None, "harness", "resume", {})
+        return await self._drive(task_id)
+
+    async def _drive(self, task_id: str, grader=None) -> tuple[str, NodeResult]:
+        task = self.store.task(task_id)
+        goal, cwd = task["goal"], task["cwd"]
+        self._goal, self._verify = goal, (task["options"].get("verify") or "") if cwd else ""
         try:
-            res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd)
-        except Exception as e:
-            self.store.log(task_id, None, "harness", "error", {"error": f"{type(e).__name__}: {e}"})
-            self.store.finish_task(task_id, "failed", str(e))
+            task_before = await self._baseline(task_id, "", cwd)
+            root = next((n for n in self.store.nodes(task_id) if n["parent_id"] is None), None)
+            res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd, node=root)
+            res = await self._finalize(task_id, res, cwd, task_before)
+            self_passed = res.passed
+            if grader is not None:
+                try:
+                    passed, notes = await grader(task_id, res)
+                except Exception as e:
+                    passed, notes = False, f"grader crashed: {type(e).__name__}: {e}"
+                self.store.log(task_id, None, "harness", "grade", {"passed": passed, "self_passed": self_passed, "notes": notes})
+                res = NodeResult(res.goal, res.result, passed)
+        except BaseException as e:  # also Ctrl+C and the dashboard shutting down
+            pause(self.store, task_id, e)
             raise
-        # --- final gate: every applicable check over everything the task changed ---
-        final = await self._gate(task_id, None, cwd, task_before, stages=("probe", "final"), attempt=None)
-        if final is not None and not final[0] and res.passed:
-            res = NodeResult(res.goal, res.result + "\n\n" + final[1], False)
-        self_passed = res.passed
-        if grader is not None:
-            try:
-                passed, notes = await grader(task_id, res)
-            except Exception as e:
-                passed, notes = False, f"grader crashed: {type(e).__name__}: {e}"
-            self.store.log(task_id, None, "harness", "grade", {"passed": passed, "self_passed": self_passed, "notes": notes})
-            res = NodeResult(res.goal, res.result, passed)
         self.store.finish_task(task_id, "succeeded" if res.passed else "failed", res.result)
         self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
         changed = None
@@ -88,6 +136,43 @@ class Harness:
             changed = checklib.changed(task_before, await asyncio.to_thread(checklib.snapshot, cwd))
         await self.learn(task_id, res.passed, {"passed": res.passed, "cwd": cwd, "changed": changed})
         return task_id, res
+
+    async def _finalize(self, task_id, res: NodeResult, cwd, before) -> NodeResult:
+        """The final gate: automatic checks over everything the task changed, and the verify command.
+        What they find is sent back to the executor as a repair step, up to max_replans times."""
+        root = next(n for n in self.store.nodes(task_id) if n["parent_id"] is None)
+        repairs = [n for n in self.store.nodes(task_id) if n["parent_id"] == root["id"] and n["kind"] == "repair"]
+        repaired = True
+        if repairs and repairs[-1]["status"] == "running":  # resumed in the middle of a repair
+            repaired = (await self._solve(task_id, root["id"], repairs[-1]["goal"], "", 1, cwd, node=repairs[-1])).passed
+        used = len(repairs)
+        while True:
+            problems = []
+            final = await self._gate(task_id, None, cwd, before, stages=("probe", "final"), attempt=None)
+            if final is not None and not final[0]:
+                problems.append(final[1])
+            # a whole task done in one step had its verify command run right after that step
+            if res.passed and self._verify and (root["kind"] == "split" or used):
+                ok, text = await self._run_verify(task_id, None, cwd, None)
+                if not ok:
+                    problems.append(text)
+            if not problems or not res.passed:
+                return res
+            problem = "\n\n".join(problems)
+            if root["kind"] != "split" or used >= self.s.max_replans or not repaired:
+                return NodeResult(res.goal, res.result + "\n\n" + problem, False)
+            used += 1
+            self.store.log(task_id, None, "harness", "repair", {"round": used, "problem": problem})
+            fix = Proposal(
+                approach="Fix what the final checks on the whole task found.", kind="atomic", subgoals=[],
+                instructions=f"The work for this goal is already in the working folder:\n{res.goal}\n\n"
+                             f"Final checks on the whole result found problems:\n{problem}\n\n"
+                             "Fix the cause in the existing work. Keep what already works, and don't weaken or "
+                             "delete tests to make them pass.",
+                success_criteria=["Every problem listed is fixed at its cause.",
+                                  "No test was weakened, skipped or deleted to get there."])
+            repaired = (await self._solve(task_id, root["id"], f"Repair round {used}: fix what the final checks found",
+                                          "", 1, cwd, preset=fix)).passed
 
     async def learn(self, task_id: str, passed: bool, ctx: dict | None = None) -> None:
         """Level 2: score recalled lessons, then Reflect -> Update. Never fails the task."""
@@ -115,13 +200,40 @@ class Harness:
         except Exception as e:
             self.store.log(task_id, None, "harness", "error", {"error": f"learning failed: {type(e).__name__}: {e}"})
 
-    # --- automatic checks ---------------------------------------------------------
-    async def _snapshot(self, cwd, always=False):
+    async def _ask(self, task_id, node, fn, *args, **kw):
+        """One Claude call, retried a few times if it errors for a reason that may pass."""
+        for i in range(self.s.claude_retries + 1):
+            try:
+                return await fn(*args, **kw)
+            except Exception as e:
+                if i >= self.s.claude_retries or _NO_RETRY.search(str(e)):
+                    raise
+                delay = self.s.retry_delay * 4 ** i
+                self.store.log(task_id, node, "harness", "retry", {"error": f"{type(e).__name__}: {e}"[:1000], "delay": delay})
+                await asyncio.sleep(delay)
+
+    # --- what the harness sees for itself -----------------------------------------
+    async def _baseline(self, task_id, node, cwd):
+        """The folder as it was when this step (or, with node '', the task) began, also after a resume."""
         if not cwd:
             return None
-        if not always and not checklib.applicable(self.store.checks("active"), self._goal, cwd):
-            return None
-        return await asyncio.to_thread(checklib.snapshot, cwd)
+        snap = self.store.load_snapshot(task_id, node)
+        if snap is None:
+            snap = await asyncio.to_thread(checklib.snapshot, cwd)
+            self.store.save_snapshot(task_id, node, snap)
+        return snap
+
+    async def _run_verify(self, task_id, node, cwd, attempt, blocking=True) -> tuple[bool, str]:
+        code, out = await evidence.run_command(self._verify, cwd, self.s.verify_timeout)
+        out = out.strip()
+        if len(out) > 6000:
+            out = out[:1500] + "\n[...]\n" + out[-4500:]
+        how = "timed out" if code is None else f"exit code {code}"
+        text = f"The harness ran `{self._verify}` in the working folder: {how}\n{out}"
+        self.store.log(task_id, node, "harness", "verify", {
+            "attempt": attempt, "command": self._verify, "passed": code == 0, "exit": code, "output": out,
+            "feedback": text if blocking and code != 0 else ""})  # feedback = it went back to the executor
+        return code == 0, text
 
     async def _gate(self, task_id, node, cwd, before, stages, attempt):
         """Run the checks for these stages on files changed since `before`.
@@ -136,93 +248,266 @@ class Harness:
         results = await asyncio.to_thread(checklib.run_checks, todo, cwd, files)
         self.store.count_check_runs([(r.check_id, r.passed) for r in results])
         passed = all(r.passed for r in results)
+        feedback = "" if passed else checklib.feedback(results)
         self.store.log(task_id, node, "harness", "gate", {
             "attempt": attempt, "stage": "probe" if attempt is not None else "final", "passed": passed,
-            "changed": files[:50], "results": [r.as_dict() for r in results],
+            "changed": files[:50], "results": [r.as_dict() for r in results], "feedback": feedback,
         })
-        return passed, "" if passed else checklib.feedback(results)
+        return passed, feedback
 
-    async def _solve(self, task_id, parent_id, goal, context, depth, cwd) -> NodeResult:
-        node = self.store.create_node(task_id, parent_id, depth, goal)
-        log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
+    # --- the recursion --------------------------------------------------------------
+    async def _solve(self, task_id, parent_id, goal, context, depth, cwd, node: dict | None = None,
+                     preset: Proposal | None = None) -> NodeResult:
+        """Solve one goal. `node` is its row if a resumed task had already started it;
+        `preset` is a ready-made proposal (repairs), so Claude isn't asked to plan it."""
+        if node is not None and node["status"] != "running":
+            return NodeResult(node["goal"], node["result"] or "", node["status"] == "succeeded")
+        past = self._events(task_id, node["id"]) if node else []
+        nid = node["id"] if node else self.store.create_node(task_id, parent_id, depth, goal)
+        repair = preset is not None or bool(node and node["kind"] == "repair")
 
+        proposal = next((Proposal.model_validate(e["payload"]) for e in past if e["phase"] == "propose"), None)
+        if proposal is None:
+            proposal = preset or await self._propose(task_id, nid, goal, context, depth, cwd)
+            # log first: a node whose kind is set always has its proposal in the log
+            self.store.log(task_id, nid, "harness" if preset else "orchestrator", "propose", proposal.model_dump())
+        if node is None or node["kind"] is None:
+            self.store.set_node_kind(nid, "repair" if preset else proposal.kind)
+
+        if proposal.kind == "atomic":
+            res = await self._probe(task_id, nid, goal, proposal, cwd, whole_task=depth == 0 or repair)
+        else:
+            res = await self._split(task_id, nid, goal, proposal, depth, cwd, past)
+        self.store.finish_node(nid, "succeeded" if res.passed else "failed", res.result)
+        return res
+
+    def _events(self, task_id, node) -> list[dict]:
+        return [e for e in self.store.events(task_id) if e["node_id"] == node]
+
+    async def _propose(self, task_id, node, goal, context, depth, cwd) -> Proposal:
         # --- Recall (Level 2 feeding Level 1) -----------------------------------
         recalled = learning.recall(self.store, goal, self.s.recall_limit)
         if recalled:
             for les in recalled:
                 self.store.record_lesson_use(task_id, les["id"])
-            log("harness", "recall", {"lessons": [{"id": x["id"], "text": x["text"]} for x in recalled]})
-
-        # --- Propose -----------------------------------------------------------
+            self.store.log(task_id, node, "harness", "recall",
+                           {"lessons": [{"id": x["id"], "text": x["text"]} for x in recalled]})
         lessons = learning.format_lessons(recalled)
         enforced = checklib.applicable(self.store.checks("active"), self._goal, cwd)
         if enforced:
             lessons += ("\n" if lessons else "") + (
                 "These rules are enforced by automatic checks after every executor run; "
                 "include them in executor instructions:\n" + checklib.describe(enforced))
-        proposal = await self.orch.propose(goal, context, depth, self.s.max_depth, self.s.max_subtasks,
-                                           lessons=lessons)
-        self.store.set_node_kind(node, proposal.kind)
-        log("orchestrator", "propose", proposal.model_dump())
+        if self._verify:
+            context += (f"\nWhen the whole task is done, the harness runs `{self._verify}` in the working folder; "
+                        "it must exit 0.")
+        return await self._ask(task_id, node, self.orch.propose, goal, context, depth, self.s.max_depth,
+                               self.s.max_subtasks, lessons=lessons)
 
-        if proposal.kind == "atomic":
-            res = await self._probe(task_id, node, goal, proposal, cwd, whole_task=depth == 0)
-        else:
-            # --- Recurse into sub-goals, then Compose ---------------------------
-            children: list[NodeResult] = []
-            for sub in proposal.subgoals:
+    async def _split(self, task_id, node, goal, proposal, depth, cwd, past) -> NodeResult:
+        """Recurse into the sub-goals, replanning when one fails, then Compose."""
+        # What a resumed task already did, taken in order. Empty for a fresh one.
+        old_nodes = [n for n in self.store.nodes(task_id) if n["parent_id"] == node and n["kind"] != "repair"]
+        old_replans = [Replan.model_validate(e["payload"]) for e in past if e["phase"] == "replan"]
+        old_composes = [Composition.model_validate(e["payload"]) for e in past if e["phase"] == "compose"]
+
+        children: list[NodeResult] = []
+        plan, new_plans = list(proposal.subgoals), 0
+
+        async def replan(problem) -> Replan:
+            nonlocal new_plans
+            can_replace = new_plans < self.s.max_replans
+            if old_replans:
+                d = old_replans.pop(0)
+            else:
+                d = await self._ask(task_id, node, self.orch.replan, goal, proposal.approach,
+                                    [(c.goal, c.result, c.passed) for c in children], problem, plan,
+                                    self.s.max_subtasks, can_replace)
+                d.subgoals = [g for g in d.subgoals if g.strip()][: self.s.max_subtasks] if d.action == "replace" else []
+                if d.action == "replace" and not can_replace:
+                    d.action, d.subgoals = "stop", []
+                elif d.action == "replace" and not d.subgoals:
+                    d.action = "continue"
+                self.store.log(task_id, node, "orchestrator", "replan", {"problem": problem[:3000], **d.model_dump()})
+            new_plans += d.action == "replace"
+            return d
+
+        while True:
+            stopped = gave_up = False
+            while plan:
+                sub = plan.pop(0)
                 sibling_notes = "\n".join(
                     f"- {c.goal}: {'passed' if c.passed else 'FAILED'} - {c.result[:500]}" for c in children
                 )
                 sub_context = f"Parent goal: {goal}\nApproach: {proposal.approach}\n" + (
                     f"Earlier sub-goal results:\n{sibling_notes}" if children else ""
                 )
-                children.append(await self._solve(task_id, node, sub, sub_context, depth + 1, cwd))
+                res = await self._solve(task_id, node, sub, sub_context, depth + 1, cwd,
+                                        node=old_nodes.pop(0) if old_nodes else None)
+                children.append(res)
+                if res.passed or not (plan or new_plans < self.s.max_replans):
+                    continue
+                d = await replan(f"This sub-goal failed: {res.goal}\n{res.result}")
+                if d.action == "replace":
+                    plan = list(d.subgoals)
+                elif d.action == "stop":
+                    children += [NodeResult(g, f"Not attempted. {d.reason}", False) for g in plan]
+                    plan, stopped = [], True
+                else:
+                    gave_up = not plan  # it was the last one, and Claude has no better idea
 
-            comp = await self.orch.compose(goal, [(c.goal, c.result, c.passed) for c in children])
-            log("orchestrator", "compose", comp.model_dump())
-            res = NodeResult(goal, comp.result, comp.passed)
+            if old_composes:
+                comp = old_composes.pop(0)
+            else:
+                comp = await self._ask(task_id, node, self.orch.compose, goal, [(c.goal, c.result, c.passed) for c in children])
+                if stopped:
+                    comp.passed = False
+                self.store.log(task_id, node, "orchestrator", "compose", comp.model_dump())
+            if comp.passed or stopped or gave_up or new_plans >= self.s.max_replans:
+                break
+            d = await replan(f"All sub-goals were tried, but the parent goal is not met yet.\n{comp.gaps or comp.result}")
+            if d.action != "replace":
+                break
+            plan = list(d.subgoals)
+        return NodeResult(goal, comp.result, comp.passed)
 
-        self.store.finish_node(node, "succeeded" if res.passed else "failed", res.result)
-        return res
+    def _probe_state(self, task_id, node) -> ProbeState:
+        st = ProbeState()
+        for e in self._events(task_id, node):
+            p = e["payload"]
+            if e["phase"] == "probe_send":
+                st.interrupted = True
+            elif e["phase"] == "probe_result":
+                st.interrupted = False
+                st.session_id = p["session_id"]
+                if p["is_error"]:  # not the step's fault: doesn't use up an attempt
+                    st.session_id, st.feedback = None, _after_error(p["output"], st.feedback)
+                else:
+                    st.attempts += 1
+                    st.pending = ExecResult(p["output"], p["session_id"])
+            elif e["phase"] in ("gate", "verify", "check") and st.pending:
+                if e["phase"] == "check" and p["passed"]:
+                    st.passed = p["summary"] or st.pending.output
+                elif not p["passed"] and (e["phase"] != "verify" or p["feedback"]):
+                    st.feedback = p["feedback"] or _FALLBACK
+                    st.summary = (p["summary"] or st.pending.output) if e["phase"] == "check" else \
+                        f"{st.pending.output[:1000]}\n\n{st.feedback}"
+                    st.pending = None
+        return st
 
     async def _probe(self, task_id, node, goal, proposal, cwd, whole_task=False) -> NodeResult:
         log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
         # when this one step is the whole task, "final" checks can run here too, with retries
         stages = ("probe", "final") if whole_task else ("probe",)
-        before = await self._snapshot(cwd)
-        session_id = None
-        last_summary = ""
-        last_feedback = ""
-        for attempt in range(1, self.s.max_attempts + 1):
-            if attempt == 1 or not session_id:
-                prompt = proposal.instructions
-                if attempt > 1:
-                    prompt += f"\n\nA previous attempt fell short. Feedback:\n{last_feedback}"
-                log("harness", "probe_send", {"attempt": attempt, "prompt": prompt})
-                out = await self.exec.run(prompt, cwd)
-            else:
-                log("harness", "probe_send", {"attempt": attempt, "follow_up": last_feedback})
-                out = await self.exec.follow_up(session_id, last_feedback, cwd)
-            session_id = out.session_id or session_id
-            log("executor", "probe_result", {
-                "attempt": attempt, "output": out.output, "session_id": session_id, "is_error": out.is_error,
-            })
+        st = self._probe_state(task_id, node)
+        if st.passed is not None:
+            return NodeResult(goal, st.passed, True)
+        before = await self._baseline(task_id, node, cwd)
+        fresh = not (st.attempts or st.interrupted or st.feedback)  # else the files may already have changed
+        texts = await asyncio.to_thread(evidence.read_texts, cwd, before) if before and fresh else {}
+        errors = 0
+
+        def failed(feedback, summary):
+            st.feedback, st.summary, st.pending = feedback, summary, None
+
+        while True:
+            if st.pending is None:
+                if st.attempts >= self.s.max_attempts:
+                    return NodeResult(goal, st.summary, False)
+                out = await self._execute(log, st, proposal, cwd)
+                if out.is_error:
+                    errors += 1
+                    if errors >= MAX_EXEC_ERRORS:
+                        raise ExecutorUnavailable(f"Antigravity failed {errors} times in a row: {out.output[:500]}")
+                    continue
+                errors = 0
+            out, attempt = st.pending, st.attempts
 
             gate = await self._gate(task_id, node, cwd, before, stages, attempt)
             if gate is not None and not gate[0]:
                 # a known rule is broken: back to the executor without asking Claude
-                last_feedback = gate[1]
-                last_summary = f"{out.output[:1000]}\n\n{gate[1]}"
+                failed(gate[1], f"{out.output[:1000]}\n\n{gate[1]}")
                 continue
-            output = out.output
+
+            seen = []
+            if before is not None:
+                after = await asyncio.to_thread(checklib.snapshot, cwd)
+                ev = await asyncio.to_thread(evidence.collect, cwd, before, after, texts)
+                log("harness", "evidence", {"attempt": attempt, **ev})
+                seen.append(ev["text"])
             if gate is not None:
-                output += "\n\n[harness] All automatic checks passed on the changed files."
-            check = await self.orch.check(goal, proposal, output)
+                seen.append("All automatic checks passed on the changed files.")
+            if self._verify:
+                ok, text = await self._run_verify(task_id, node, cwd, attempt, blocking=whole_task)
+                if whole_task and not ok:
+                    failed(text, f"{out.output[:1000]}\n\n{text}")
+                    continue
+                seen.append(text + ("" if whole_task else "\n(This command is for the whole task. While other parts are "
+                                    "unfinished it may fail for reasons outside this goal.)"))
+
+            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output, evidence="\n\n".join(seen))
             log("orchestrator", "check", {"attempt": attempt, **check.model_dump()})
             if check.passed:
                 return NodeResult(goal, check.summary or out.output, True)
-            last_feedback = check.feedback or "The result did not meet the success criteria. Try again."
-            last_summary = check.summary or out.output
+            failed(check.feedback or _FALLBACK, check.summary or out.output)
 
-        return NodeResult(goal, last_summary, False)
+    async def _execute(self, log, st: ProbeState, proposal, cwd) -> ExecResult:
+        """One executor run: a follow-up in the same session if there is one, else a fresh run."""
+        attempt = st.attempts + 1
+        if st.interrupted:  # we never heard back, so the old session can't be trusted to be idle
+            st.session_id = None
+            st.feedback = _after_error("the run was interrupted", st.feedback)
+        if st.session_id and st.feedback:
+            log("harness", "probe_send", {"attempt": attempt, "follow_up": st.feedback})
+            out = await self.exec.follow_up(st.session_id, st.feedback, cwd)
+        else:
+            prompt = proposal.instructions
+            if st.feedback:
+                prompt += f"\n\nA previous attempt fell short. Feedback:\n{st.feedback}"
+            log("harness", "probe_send", {"attempt": attempt, "prompt": prompt})
+            out = await self.exec.run(prompt, cwd)
+        session_id = out.session_id or st.session_id
+        log("executor", "probe_result", {
+            "attempt": attempt, "output": out.output, "session_id": session_id, "is_error": out.is_error,
+        })
+        st.interrupted = False
+        if out.is_error:
+            st.session_id, st.feedback = None, _after_error(out.output, st.feedback)
+        else:
+            st.session_id, st.attempts, st.pending = session_id, attempt, out
+        return out
+
+
+_FALLBACK = "The result did not meet the success criteria. Try again."
+_ERROR_NOTE = "The last run ended without a result"
+
+
+def _after_error(error: str, feedback: str) -> str:
+    """Feedback for the run after one that errored. Keeps earlier feedback, and never stacks up."""
+    earlier = "" if feedback.startswith(_ERROR_NOTE) else feedback
+    if feedback.startswith(_ERROR_NOTE) and "\n\nEarlier feedback:\n" in feedback:
+        earlier = feedback.split("\n\nEarlier feedback:\n", 1)[1]
+    return (f"{_ERROR_NOTE} ({error[:300]}). It may have left partial work in the working folder: look at what is "
+            "there first, then finish the job." + (f"\n\nEarlier feedback:\n{earlier}" if earlier else ""))
+
+
+def claim(store: Store, task_id: str, force: bool = False) -> dict:
+    """Take a paused task for resuming. Raises CannotResume with a readable reason."""
+    task = store.task(task_id)
+    if not task:
+        raise CannotResume(f"No task {task_id}")
+    if task["cwd"] and not os.path.isdir(task["cwd"]):
+        raise CannotResume(f"The task's working folder is gone: {task['cwd']}")
+    if not store.claim_paused(task_id, force):
+        if task["status"] == "running":
+            raise CannotResume("The task is marked as running. If the window or computer running it was closed, take it "
+                               f"over with: harness resume {task_id} --force")
+        raise CannotResume(f"Only a paused task can be resumed; this one is {task['status']}.")
+    return task
+
+
+def pause(store: Store, task_id: str, error: BaseException) -> None:
+    why = "stopped by hand or by the dashboard closing" if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt)) \
+        else f"{type(error).__name__}: {error}"
+    store.log(task_id, None, "harness", "paused", {"error": why})
+    store.finish_task(task_id, "paused", f"Paused: {why}\n\nFinished steps are kept. Carry on with: harness resume {task_id}")

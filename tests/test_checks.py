@@ -121,7 +121,7 @@ def test_gate_sends_violation_back_to_executor_without_asking_claude(tmp_path):
     # Claude's check ran once (attempt 2); attempt 1 was stopped by the gate
     assert phases.count("check") == 1
     assert phases == ["task_start", "propose", "probe_send", "probe_result", "gate",
-                      "probe_send", "probe_result", "gate", "check", "gate", "task_end"]
+                      "probe_send", "probe_result", "gate", "evidence", "check", "gate", "task_end"]
     c = store.check(cid)
     assert c["runs"] == 3 and c["catches"] == 1
     trace = build_trace(store, task_id)

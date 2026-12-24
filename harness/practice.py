@@ -24,17 +24,13 @@ scorecard shows whether the team is getting better.
 
 from __future__ import annotations
 
-import asyncio
-import os
-import shlex
-import subprocess
-import sys
 import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Settings
+from .evidence import run_command
 from .loop import Harness, NodeResult
 from .store import Store
 
@@ -88,21 +84,10 @@ async def grade(task: PracticeTask, ws: Path, orch, timeout: int) -> tuple[bool,
             notes.append(f"missing file: {rel}")
 
     if g.get("command"):
-        py = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
-        cmd = g["command"].replace("{python}", py)
-        proc = await asyncio.create_subprocess_shell(
-            cmd, cwd=ws, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-        )
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-            out = out.decode("utf-8", "replace")
-            if proc.returncode != 0:
-                ok = False
-            notes.append(f"$ {g['command']} -> exit {proc.returncode}\n{out[-1500:].strip()}")
-        except asyncio.TimeoutError:
-            proc.kill()
-            ok = False
-            notes.append(f"$ {g['command']} timed out after {timeout}s")
+        code, out = await run_command(g["command"], ws, timeout)
+        ok = ok and code == 0
+        notes.append(f"$ {g['command']} {out}" if code is None
+                     else f"$ {g['command']} -> exit {code}\n{out[-1500:].strip()}")
 
     text = None
     if g.get("file"):

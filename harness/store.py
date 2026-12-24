@@ -22,10 +22,19 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     goal TEXT NOT NULL,
     cwd TEXT,
-    status TEXT NOT NULL,          -- running | succeeded | failed
+    status TEXT NOT NULL,          -- running | paused | succeeded | failed
     result TEXT,
     created_at REAL NOT NULL,
-    finished_at REAL
+    finished_at REAL,
+    options TEXT NOT NULL DEFAULT '{}'  -- JSON: verify command, mock executor
+);
+-- What the working folder looked like when a step began, so a resumed step can still tell
+-- what changed. node_id '' is the whole task. Deleted when the task finishes.
+CREATE TABLE IF NOT EXISTS snapshots (
+    task_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (task_id, node_id)
 );
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT PRIMARY KEY,
@@ -33,7 +42,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     parent_id TEXT REFERENCES nodes(id),
     depth INTEGER NOT NULL,
     goal TEXT NOT NULL,
-    kind TEXT,                     -- atomic | split
+    kind TEXT,                     -- atomic | split | repair
     status TEXT NOT NULL,          -- running | succeeded | failed
     result TEXT,
     created_at REAL NOT NULL,
@@ -137,14 +146,17 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
+        if "options" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}:
+            # a harness.db from before tasks had options
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
         self.conn.commit()
 
     # --- tasks -------------------------------------------------------------
-    def create_task(self, goal: str, cwd: str | None) -> str:
+    def create_task(self, goal: str, cwd: str | None, options: dict | None = None) -> str:
         tid = _id()
         self.conn.execute(
-            "INSERT INTO tasks (id, goal, cwd, status, created_at) VALUES (?, ?, ?, 'running', ?)",
-            (tid, goal, cwd, time.time()),
+            "INSERT INTO tasks (id, goal, cwd, status, created_at, options) VALUES (?, ?, ?, 'running', ?, ?)",
+            (tid, goal, cwd, time.time(), json.dumps(options or {}, ensure_ascii=False)),
         )
         self.conn.commit()
         return tid
@@ -154,7 +166,27 @@ class Store:
             "UPDATE tasks SET status = ?, result = ?, finished_at = ? WHERE id = ?",
             (status, result, time.time(), task_id),
         )
+        if status != "paused":
+            self.conn.execute("DELETE FROM snapshots WHERE task_id = ?", (task_id,))
         self.conn.commit()
+
+    def claim_paused(self, task_id: str, force: bool = False) -> bool:
+        """Mark a paused task as running again. False if it isn't paused (so two resumes can't both start).
+        `force` also takes over a task still marked running, left behind by a crash or a closed window."""
+        cur = self.conn.execute(
+            "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL WHERE id = ? AND "
+            + ("status IN ('paused', 'running')" if force else "status = 'paused'"), (task_id,))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def save_snapshot(self, task_id: str, node_id: str, snap: dict) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?)", (task_id, node_id, json.dumps(snap)))
+        self.conn.commit()
+
+    def load_snapshot(self, task_id: str, node_id: str) -> dict | None:
+        row = self.conn.execute("SELECT data FROM snapshots WHERE task_id = ? AND node_id = ?",
+                                (task_id, node_id)).fetchone()
+        return {k: tuple(v) for k, v in json.loads(row[0]).items()} if row else None
 
     # --- nodes -------------------------------------------------------------
     def create_node(self, task_id: str, parent_id: str | None, depth: int, goal: str) -> str:
@@ -189,7 +221,12 @@ class Store:
     # --- reads (used by the CLI now, the dashboard later) -------------------
     def task(self, task_id: str) -> dict | None:
         row = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        return dict(row) if row else None
+        return self._task_row(row) if row else None
+
+    def _task_row(self, row) -> dict:
+        d = dict(row)
+        d["options"] = json.loads(d["options"])
+        return d
 
     def tasks(self, limit: int = 50) -> list[dict]:
         rows = self.conn.execute(
@@ -201,10 +238,10 @@ class Store:
             """,
             (limit,),
         )
-        return [dict(r) for r in rows]
+        return [self._task_row(r) for r in rows]
 
     def nodes(self, task_id: str) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM nodes WHERE task_id = ? ORDER BY created_at", (task_id,))
+        rows = self.conn.execute("SELECT * FROM nodes WHERE task_id = ? ORDER BY created_at, rowid", (task_id,))
         return [dict(r) for r in rows]
 
     def events(self, task_id: str, after_id: int = 0) -> list[dict]:

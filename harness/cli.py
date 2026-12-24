@@ -2,6 +2,8 @@
 
     harness run "Write a CLI that counts words in a file" --cwd ~/scratch/demo
     harness run "..." --mock            # no Antigravity needed; executor is faked
+    harness run "..." --cwd DIR --verify "python -m pytest -q"   # must exit 0 for the task to pass
+    harness resume <task_id>            # carry on with a paused task (usage limit, Ctrl+C, ...)
     harness show <task_id>              # print the Propose/Probe/Compose tree
     harness list                        # recent tasks
     harness lessons [--all]             # the team's playbook (Level 2 learning)
@@ -21,18 +23,60 @@ import sys
 
 from .config import Settings
 from .executor import AgyBridgeExecutor, MockExecutor
-from .loop import Harness
+from .loop import CannotResume, Harness, claim, pause
 from .orchestrator import make_orchestrator
 from .store import Store
 
 
 async def _run(args, settings: Settings) -> int:
+    if bool(args.goal) == bool(args.goal_file):
+        print("Give either a goal or --goal-file", file=sys.stderr)
+        return 1
+    if args.goal_file:
+        with open(args.goal_file, encoding="utf-8-sig") as f:
+            args.goal = f.read().strip()
     store = Store(settings.db_path)
     executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
     cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else None
-    async with executor:
-        harness = Harness(settings, store, make_orchestrator(settings), executor)
-        task_id, res = await harness.run_task(args.goal, cwd)
+    if args.verify and not cwd:
+        print("--verify needs --cwd: the folder to run the command in", file=sys.stderr)
+        return 1
+    orch = make_orchestrator(settings)
+    task_id = store.create_task(args.goal, cwd, {k: v for k, v in (("verify", args.verify), ("mock", args.mock)) if v})
+    print(f"Task {task_id} started")
+    return await _finish(store, task_id, executor, lambda ex: Harness(settings, store, orch, ex).run_task(
+        args.goal, cwd, task_id=task_id))
+
+
+async def _resume(args, settings: Settings) -> int:
+    store = Store(settings.db_path)
+    orch = make_orchestrator(settings)
+    task = store.task(args.task_id)
+    if task and task["options"].get("mock"):
+        executor = MockExecutor()
+    else:
+        executor = AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+    try:
+        claim(store, args.task_id, args.force)
+    except CannotResume as e:
+        print(e, file=sys.stderr)
+        return 1
+    return await _finish(store, args.task_id, executor, lambda ex: Harness(settings, store, orch, ex).resume_task(
+        args.task_id, claimed=True))
+
+
+async def _finish(store: Store, task_id: str, executor, go) -> int:
+    """Run or resume a task to its end, and print how it went."""
+    try:
+        async with executor:
+            _, res = await go(executor)
+    except BaseException as e:
+        if store.task(task_id)["status"] == "running":  # the executor didn't even start
+            pause(store, task_id, e)
+        print(f"\nTask {task_id}: {store.task(task_id)['status'].upper()}\n\n{store.task(task_id)['result']}", file=sys.stderr)
+        if isinstance(e, Exception):
+            return 2
+        raise
     print(f"\nTask {task_id}: {'PASSED' if res.passed else 'FAILED'}\n")
     print(res.result)
     print(f"\nSee the full trace with: harness show {task_id}")
@@ -209,9 +253,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="harness", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run a task")
-    r.add_argument("goal")
+    r.add_argument("goal", nargs="?", help="what to achieve (or use --goal-file)")
+    r.add_argument("--goal-file", help="read the goal from a UTF-8 text file, for long specs")
     r.add_argument("--cwd", help="working directory for the executor")
     r.add_argument("--mock", action="store_true", help="fake the executor (no Antigravity needed)")
+    r.add_argument("--verify", help="command the harness runs in --cwd to check the work, e.g. \"python -m pytest -q\"; "
+                   "it must exit 0 for the task to pass")
+    rs = sub.add_parser("resume", help="carry on with a paused task")
+    rs.add_argument("task_id")
+    rs.add_argument("--force", action="store_true",
+                    help="also take over a task still marked running because its window or computer was closed")
     s = sub.add_parser("show", help="show a task's trace")
     s.add_argument("task_id")
     sub.add_parser("list", help="list recent tasks")
@@ -272,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env()
     if args.cmd == "run":
         return asyncio.run(_run(args, settings))
+    if args.cmd == "resume":
+        return asyncio.run(_resume(args, settings))
     if args.cmd == "serve":
         from .server import serve
 
