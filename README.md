@@ -320,7 +320,7 @@ harness resume <task_id> --force                        # ...left "running" by a
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
 - **What Claude sees:** diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
 
-A bigger test for the team, with hidden acceptance tests and a control group, is in [`benchmarks/ledger`](benchmarks/ledger/README.md).
+A bigger test for the team, with hidden acceptance tests and a control group, is in [`benchmarks/ledger`](benchmarks/ledger/README.md). A harder one, four change requests to an existing system, is in [`benchmarks/depot`](benchmarks/depot/README.md).
 
 ## Dashboard
 
