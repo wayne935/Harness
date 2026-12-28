@@ -1,5 +1,6 @@
 """A task paused by a Claude usage limit carries on by itself when the limit is over."""
 
+import sqlite3
 import time
 from datetime import datetime
 
@@ -117,3 +118,14 @@ def test_a_missing_folder_is_not_tried_forever(tmp_path, monkeypatch):
     with client as c:
         until(lambda: c.get(f"/api/tasks/{tid}").json()["task"]["resume_at"] is None)
         assert c.get(f"/api/tasks/{tid}").json()["task"]["status"] == "paused"
+
+
+def test_a_hiccup_does_not_end_the_watch(tmp_path, monkeypatch):
+    client, store = start(tmp_path, monkeypatch)
+    real, fails = store.due, [sqlite3.OperationalError("database is locked")]
+    monkeypatch.setattr(store, "due", lambda now: (_ for _ in ()).throw(fails.pop()) if fails else real(now))
+    with client as c:
+        tid, get = limited_task(c)
+        c.portal.call(lambda: store.set_resume_at(tid, time.time() - 1))
+        until(lambda: get()["status"] == "succeeded")
+    assert not fails

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -307,11 +308,14 @@ def create_app(
 
     async def resume_when_due():
         while True:
-            for tid in store.due(time.time()):
-                try:
-                    carry_on(tid)
-                except HTTPException:  # its folder is gone, say: the person has to look at it
-                    store.set_resume_at(tid, None)
+            try:
+                for tid in store.due(time.time()):
+                    try:
+                        carry_on(tid)
+                    except HTTPException:  # its folder is gone, say: the person has to look at it
+                        store.set_resume_at(tid, None)
+            except Exception as e:  # a database that is busy for a moment must not end this for the night
+                print(f"Could not look for tasks to resume, trying again: {type(e).__name__}: {e}", file=sys.stderr)
             await asyncio.sleep(RESUME_POLL)
 
     @app.post("/api/tasks/{task_id}/answer", status_code=202)
