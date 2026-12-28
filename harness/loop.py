@@ -40,10 +40,10 @@ import re
 from dataclasses import dataclass
 
 from . import checks as checklib
-from . import evidence, learning
+from . import evidence, learning, sources
 from .config import Settings
 from .executor import ExecResult, Executor
-from .orchestrator import Composition, Orchestrator, Proposal, Replan
+from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
 from .store import Store
 
 MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
@@ -96,6 +96,7 @@ class Harness:
         self.exec = executor
         self._goal = ""  # the task's top-level goal; checks match against it
         self._verify = ""  # the task's verify command
+        self._pages: dict[str, sources.Page] = {}  # cited pages already opened
         self._questions = "off"  # what to do with Claude's questions: ask | assume | off
         self._decisions = ""  # the user's answers (or the assumed ones), as text for every plan
 
@@ -472,12 +473,13 @@ class Harness:
                 failed(gate[1], f"{out.output[:1000]}\n\n{gate[1]}")
                 continue
 
-            seen = []
+            seen, changed = [], []
             if before is not None:
                 after = await asyncio.to_thread(checklib.snapshot, cwd)
                 ev = await asyncio.to_thread(evidence.collect, cwd, before, after, texts)
                 log("harness", "evidence", {"attempt": attempt, **ev})
                 seen.append(ev["text"])
+                changed = ev["added"] + ev["modified"]
             if gate is not None:
                 seen.append("All automatic checks passed on the changed files.")
             if self._verify:
@@ -488,7 +490,23 @@ class Harness:
                 seen.append(text + ("" if whole_task else "\n(This command is for the whole task. While other parts are "
                                     "unfinished it may fail for reasons outside this goal.)"))
 
-            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output, evidence="\n\n".join(seen))
+            links = pages = None
+            if self.s.check_sources and proposal.needs_sources:
+                links = await asyncio.to_thread(sources.collect, out.output, cwd, changed, texts)
+                pages = await sources.open_all(links, self._pages)
+                if not links:
+                    seen.append("The answer cites no web pages.")
+            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output, evidence="\n\n".join(seen),
+                                    **({"sources": sources.for_claude(links, pages)} if links else {}))
+            if links:
+                claims = sources.settle([c.model_dump() for c in getattr(check, "claims", [])], pages)
+                log("harness", "sources", {"attempt": attempt, "claims": claims, "pages": [
+                    {"url": p.url, "title": p.title, "state": p.state, "note": p.note} for p in pages]})
+                check = Check(passed=check.passed, summary=check.summary, feedback=check.feedback)
+                wrong = sources.feedback(claims)
+                if wrong:  # whatever Claude decided overall
+                    check.feedback = wrong if check.passed else f"{check.feedback}\n\n{wrong}".strip()
+                    check.passed = False
             log("orchestrator", "check", {"attempt": attempt, **check.model_dump()})
             if check.passed:
                 return NodeResult(goal, check.summary or out.output, True)

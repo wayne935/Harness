@@ -3,7 +3,7 @@
 > **At a glance** — A local agent harness where one AI plans and checks the work while another executes it, and the system keeps a playbook of lessons so later tasks go better.
 >
 > - **What I built:** a Propose → Probe → Compose task loop, a SQLite event log, a live FastAPI dashboard, a lesson-learning loop with a scoreboard, and an MCP server for Claude Desktop.
-> - **Engineering quality:** Python 3.11+, 75+ automated tests (run with fake AI back ends, so no subscription is needed to test).
+> - **Engineering quality:** Python 3.11+, 150+ automated tests (run with fake AI back ends, so no subscription is needed to test).
 > - **Try the tests:** `pip install -e ".[dev]" pytest` then `pytest`.
 > - Running real tasks needs a Claude subscription and the Antigravity CLI; setup is below.
 
@@ -16,6 +16,7 @@ It follows a two-level recursion. The names come from Google's [Harness²](https
   - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
   - **Probe:** Antigravity attempts an atomic goal through the agy-bridge MCP server. Claude checks the output against success criteria and, if it falls short, sends targeted feedback as a follow-up in the same Antigravity session. Up to `HARNESS_MAX_ATTEMPTS` tries.
   - **Evidence:** Claude doesn't have to take Antigravity's word for it. After every run the harness compares the working folder with how it was before the step, and gives Claude the list of added, modified and deleted files with diffs, plus the result of your **verify command** if you set one (see [Verify, pause and resume](#verify-pause-and-resume)).
+  - **Sources:** when a step's facts need sources (research, comparisons), the harness opens the pages the answer cites and Claude judges each important statement against its page, so a link that opens but says something else is caught (see [Checking cited sources](#checking-cited-sources)).
   - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
   - **Replan and repair:** when a sub-goal fails, or Compose finds a gap, Claude decides whether to carry on, replace the remaining sub-goals, or stop. When the final checks fail on a split task, the problems go back to Antigravity as a repair step. Both are limited by `HARNESS_MAX_REPLANS`.
 - **Level 2, cross-task recursion: Reflect → Update** (built, step 3)
@@ -336,6 +337,18 @@ harness resume <task_id> --force                        # ...still marked runnin
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
 - **What Claude sees:** diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
 
+## Checking cited sources
+
+A research answer can have links that open and still don't say what they are cited for. When Claude's plan marks a step as needing sources, the harness opens up to 12 cited pages itself and shows Claude the relevant parts during the normal check, so it costs no extra Claude call, only a longer one. Each important statement ends up as:
+
+- **supported:** the page says so. Claude must quote the passage, and the harness checks that the quote really is on the page.
+- **not supported:** the page says something else, or doesn't exist. This goes back to Antigravity to find a better source, correct the statement or remove it.
+- **not verified:** the page couldn't be read, or the shown part doesn't settle it. This doesn't fail the task, but it is listed under the result so you know what to look at yourself.
+
+Limits: PDFs, pages behind a login and pages that only work with JavaScript can't be read. When Claude combines several steps into one result, the statements were checked in the steps, not again in the combined text. The harness connects directly, so behind a required proxy every source shows as not verified.
+
+Only public web addresses are opened, never this computer or your local network, also not through a redirect. Page text is treated as material to judge, never as instructions. Set `check_sources = false` to turn it off.
+
 A bigger test for the team, with hidden acceptance tests and a control group, is in [`benchmarks/ledger`](benchmarks/ledger/README.md). A harder one, four change requests to an existing system, is in [`benchmarks/depot`](benchmarks/depot/README.md).
 
 ## Dashboard
@@ -406,6 +419,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `max_subtasks` | `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
 | `max_replans` | `HARNESS_MAX_REPLANS` | `2` | New plans per split goal after a failure, and repair rounds at the end |
 | `claude_retries` | `HARNESS_CLAUDE_RETRIES` | `2` | Retries of a failed Claude call before the task is paused |
+| `check_sources` | `HARNESS_CHECK_SOURCES` | `true` | Open the pages a research answer cites and check that they say so |
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
 | `recall_limit` | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
@@ -425,6 +439,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
+| `harness/sources.py` | Opens cited public web pages and settles which statements they back |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |
 | `harness/mcp_server.py` | MCP server for Claude Desktop, a thin client over the dashboard API |

@@ -32,6 +32,8 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .sources import tally
+
 INSTRUCTIONS = """\
 Tools for a local agent harness on this computer. Claude (via the user's Claude
 Code subscription) orchestrates and Antigravity executes, using a
@@ -158,6 +160,7 @@ def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
         "status": task["status"],
         **({"questions": asked, "next": "Ask the user these questions, then call answer_questions."} if asked else {}),
         "result": _short(task.get("result") or "", 1500) or None,
+        **({"cited_sources": cited} if (cited := tally(events)) else {}),
         "minutes": round(elapsed / 60, 1),
         "steps": {
             "total": len(nodes),

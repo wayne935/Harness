@@ -22,6 +22,7 @@ import asyncio
 import os
 import sys
 
+from . import sources
 from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import CannotResume, Harness, claim, open_questions, pause, submit_answers
@@ -93,6 +94,8 @@ async def _finish(store: Store, task_id: str, executor, go) -> int:
         return 3
     print(f"\nTask {task_id}: {'PASSED' if res.passed else 'FAILED'}\n")
     print(res.result)
+    if cited := sources.tally(store.events(task_id)):
+        print("\nCited sources: " + ", ".join(f"{n} {k}" for k, n in cited.items() if n))
     print(f"\nSee the full trace with: harness show {task_id}")
     return 0 if res.passed else 1
 

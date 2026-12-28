@@ -188,6 +188,7 @@ function describe(e) {
     }
     case "verify": return { label: p.passed ? T("Verify command passed") : p.exit == null ? T("Verify command timed out") : T("Verify command failed"),
       bad: !p.passed, snip: p.command, detail: `$ ${p.command}\n${p.output}${p.exit == null ? "" : `\n[exit ${p.exit}]`}` };
+    case "sources": return { label: T("Checked the cited sources"), snip: tally(p.claims), claims: p.claims, bad: p.claims.some((c) => c.verdict === "unsupported") };
     case "check": return p.passed ? { label: T("Accepted"), text: p.summary }
       : { label: T("Not there yet"), bad: true, text: p.feedback || p.summary, detail: p.feedback && p.summary ? T("So far:") + "\n" + p.summary : null };
     case "compose": return { label: p.passed ? T("Put the results together") : T("Put the results together, with gaps"), bad: !p.passed,
@@ -217,6 +218,21 @@ function describe(e) {
   }
 }
 
+const VERDICTS = [["supported", "{n} supported"], ["unsupported", "{n} not supported"], ["unverified", "{n} not verified"]];
+function tally(claims) { return comma(VERDICTS.map(([v, w]) => [claims.filter((c) => c.verdict === v).length, w]).filter(([n]) => n).map(([n, w]) => T(w, { n }))); }
+/** What each cited page turned out to say about the statement it is cited for. */
+function claimList(claims) {
+  const list = el("ul", "claims");
+  for (const [v] of VERDICTS) for (const c of claims.filter((x) => x.verdict === v)) {
+    const link = el("a", "", c.url.replace(/^https?:\/\/(www\.)?/i, ""));
+    if (/^https?:\/\//i.test(c.url)) { link.href = c.url; link.target = "_blank"; link.rel = "noopener noreferrer"; }
+    const mark = v === "supported" ? icon("check", "st ok") : v === "unsupported" ? icon("x", "st bad") : icon("ask", "st paused");
+    list.append(el("li", "", mark, el("div", "", c.claim ? el("p", "", c.claim) : null, c.quote && v === "supported" ? el("blockquote", "", c.quote) : null,
+      v === "supported" ? null : el("p", "why", fromServer(c.reason)), link)));
+  }
+  return list;
+}
+
 function eventRow(e, said) {
   const d = describe(e);
   if (!d) return null;
@@ -227,11 +243,12 @@ function eventRow(e, said) {
   const t = el("time", "", clock(e.ts));
   t.title = new Date(e.ts * 1000).toLocaleString(locale());
   const head = [dot, el("span", "label", d.label), el("span", "snip", oneLine(d.snip ?? d.text)), t];
-  if (!d.text && !d.detail && !d.diff) return el("div", "row flat" + (d.bad ? " bad" : ""), ...head);
+  if (!d.text && !d.detail && !d.diff && !d.claims) return el("div", "row flat" + (d.bad ? " bad" : ""), ...head);
   const row = el("details", "row" + (d.bad ? " bad" : ""), el("summary", "", ...head, icon("chevron", "chev")));
   remember(row, "e" + e.id, false, () => {
     const body = el("div", "body");
     if (d.text) body.append(el("p", "", d.text));
+    if (d.claims) body.append(claimList(d.claims));
     if (d.diff) body.append(diffBlock(d.diff));
     if (d.detail && d.detail !== d.text) body.append(el("pre", "", d.detail));
     row.append(body);
@@ -414,7 +431,7 @@ function activity(last) {
     case "probe_send": return ["agy", p.follow_up ? T("Antigravity is fixing it") : T("Antigravity is working")];
     case "propose": return p.kind === "split" ? ["claude", T("Claude is planning the first step")] : ["agy", T("Handing over to Antigravity")];
     case "probe_result": return p.is_error ? ["agy", T("Trying Antigravity again")] : ["claude", T("Claude is checking the work")];
-    case "evidence": case "gate": case "verify": return ["claude", p.passed === false && p.feedback ? T("Sending the problem back") : T("Claude is checking the work")];
+    case "evidence": case "gate": case "verify": case "sources": return ["claude", p.passed === false && p.feedback ? T("Sending the problem back") : T("Claude is checking the work")];
     case "check": return p.passed ? ["claude", T("Claude is moving to the next part")] : ["agy", T("Sending the feedback back")];
     case "retry": return ["claude", T("Claude didn't answer, trying again shortly")];
     case "compose": return ["claude", T("Finishing up")];
@@ -448,8 +465,10 @@ function blocksOf({ task, nodes, events }) {
   if (task.status === "running" && !last) blocks.push({ key: "live", type: "live", id: 0, last: { phase: "", payload: {}, ts: task.created_at } });
   if (task.status === "waiting") blocks.push({ key: "ask-user", type: "questions", questions: events.findLast((e) => e.phase === "propose").payload.questions });
   if (task.status === "paused") blocks.push({ key: "paused", type: "paused", why: events.findLast((e) => e.phase === "paused")?.payload.error || "" });
+  // each step's last look at its sources is what the result rests on
+  const claims = [...new Map(events.filter((e) => e.phase === "sources").map((e) => [e.node_id, e.payload.claims])).values()].flat();
   if (task.status === "succeeded" || task.status === "failed")
-    blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at });
+    blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at, claims });
   if (end >= 0) {
     const after = events.slice(end + 1).filter(describe);
     if (after.length) blocks.push({ key: "learned", type: "rows", events: after });
@@ -545,6 +564,11 @@ const DRAW = {
       copy.lastChild.textContent = ok ? T("Copied") : T("Couldn't copy");
       setTimeout(() => { copy.lastChild.textContent = T("Copy"); }, 1600);
     };
+    if (b.claims.length) {
+      const box = el("details", "sources", el("summary", "", el("span", "", T("Sources")), el("span", "snip", tally(b.claims)), icon("chevron", "chev")));
+      remember(box, "sources", false, () => box.append(claimList(b.claims)));
+      out.push(box);
+    }
     const after = el("div", "after", copy);
     if (b.cwd) {
       const again = el("button", "link", icon("folder"), T("New task in this folder"));

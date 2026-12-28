@@ -115,6 +115,9 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
         elif ph == "evidence":
             lines.append(f"{ind}FILES CHANGED #{p['attempt']}: {len(p['added'])} added, {len(p['modified'])} modified, "
                          f"{len(p['deleted'])} deleted: {', '.join((p['added'] + p['modified'] + p['deleted'])[:15])}")
+        elif ph == "sources":
+            n = {v: sum(c["verdict"] == v for c in p["claims"]) for v in ("supported", "unsupported", "unverified")}
+            lines.append(f"{ind}SOURCES #{p['attempt']}: " + ", ".join(f"{k} {v}" for v, k in n.items()))
         elif ph == "verify":
             lines.append(f"{ind}VERIFY COMMAND {p['command']}: {'PASS' if p['passed'] else 'FAIL - ' + p['output'][-500:]}")
         elif ph == "replan":

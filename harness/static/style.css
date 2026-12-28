@@ -166,6 +166,21 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .row .body p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--soft); }
 .loose { margin: 0 -9px; }
 
+.sources { border: 1px solid var(--line); border-radius: 12px; font-size: 13.5px; }
+.sources > summary { padding: 9px 14px; }
+.sources > summary:hover { background: var(--hover); }
+.sources > summary .snip { flex: 1; color: var(--muted); }
+.sources > .claims { border-top: 1px solid var(--line); padding: 12px 14px; }
+.claims { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.claims li { display: flex; gap: 10px; }
+.claims li > .st { margin-top: 3px; }
+.claims li > div { min-width: 0; display: grid; gap: 3px; }
+.claims p { margin: 0; overflow-wrap: anywhere; }
+.claims .why { color: var(--muted); }
+.claims blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--soft); overflow-wrap: anywhere; }
+.claims a { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.claims a:hover { color: var(--ink); }
+
 .live { display: flex; align-items: center; gap: 10px; color: var(--soft); min-height: 24px; }
 .live time, .live .hint { color: var(--muted); font-size: 13px; }
 .stale { color: var(--muted); font-size: 13px; margin-top: -8px; }
