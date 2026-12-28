@@ -18,6 +18,7 @@ import asyncio
 import os
 import socket
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
@@ -28,7 +29,7 @@ from . import checks as checklib
 from . import learning, practice
 from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
-from .loop import CannotResume, Harness, claim, pause, pause_orphans
+from .loop import CannotResume, Harness, claim, pause, pause_orphans, submit_answers
 from .orchestrator import Orchestrator, make_orchestrator
 from .store import Store
 
@@ -73,6 +74,12 @@ class NewTask(BaseModel):
     cwd: str | None = None
     mock: bool = False
     verify: str = Field("", description="Command run in cwd to check the work; must exit 0")
+    questions: Literal["ask", "assume", "off"] = Field(
+        "off", description="If the goal is unclear: ask the user first, go with Claude's suggestions, or don't look")
+
+
+class Answers(BaseModel):
+    answers: list[str] | None = Field(None, description="One per question, in order. Blank or missing: the suggested answer")
 
 
 def create_app(
@@ -252,7 +259,8 @@ def create_app(
         if verify and not cwd:
             raise HTTPException(400, "A verify command needs a working folder to run in")
 
-        task_id = store.create_task(goal, cwd, {k: v for k, v in (("verify", verify), ("mock", body.mock)) if v})
+        task_id = store.create_task(goal, cwd, {k: v for k, v in (
+            ("verify", verify), ("mock", body.mock), ("questions", body.questions if body.questions != "off" else "")) if v})
         launch(task_id, body.mock, lambda h: h.run_task(goal, cwd, task_id=task_id))
         return {"task_id": task_id}
 
@@ -268,6 +276,23 @@ def create_app(
             raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached.")
         try:
             claim(store, task_id)
+        except CannotResume as e:
+            raise HTTPException(409, str(e))
+        launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
+        return {"task_id": task_id}
+
+    @app.post("/api/tasks/{task_id}/answer", status_code=202)
+    async def answer_task(task_id: str, body: Answers, request: Request):
+        """Answer Claude's questions about a waiting task, and start the work."""
+        _guard_local(request)
+        task = store.task(task_id)
+        if not task:
+            raise HTTPException(404, "No such task")
+        mock = bool(task["options"].get("mock"))
+        if not mock and not settings.agy_command:
+            raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached.")
+        try:
+            submit_answers(store, task_id, body.answers)
         except CannotResume as e:
             raise HTTPException(409, str(e))
         launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))

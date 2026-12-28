@@ -71,11 +71,12 @@ async function api(path, body) {
 }
 const problem = (e) => (e instanceof ApiError ? fromServer(e.message) : T("Can't reach the harness. Is 'harness serve' still running?"));
 
-const STATUS_WORD = { succeeded: "Succeeded", failed: "Failed", running: "Running", paused: "Paused" };
+const STATUS_WORD = { succeeded: "Succeeded", failed: "Failed", running: "Running", paused: "Paused", waiting: "Needs your answer" };
 function statusIcon(s) {
   if (s === "succeeded") return icon("check", "st ok");
   if (s === "failed") return icon("x", "st bad");
   if (s === "paused") return icon("pause", "st paused");
+  if (s === "waiting") return icon("ask", "st paused");
   return el("span", "st " + (s === "running" ? "run" : "todo"));
 }
 function pair(actor) {
@@ -163,6 +164,8 @@ function describe(e) {
   const p = e.payload;
   switch (e.phase) {
     case "task_start": case "task_end": return null;
+    case "answers": return { label: p.assumed ? T("Went with the suggested answers") : T("You answered"),
+      snip: comma(p.answers.map((a) => a.answer)), text: p.answers.map((a) => `${a.question}\n${a.answer}`).join("\n\n") };
     case "resume": return { label: T("Resumed") };
     case "propose": return {
       label: p.kind === "split" ? N(p.subgoals.length, "Planned {n} step", "Planned {n} steps") : T("Planned the work"), text: p.approach,
@@ -432,7 +435,8 @@ function blocksOf({ task, nodes, events }) {
   blocks.push({ key: "ask", type: "ask", goal: task.goal });
   for (const e of end < 0 ? events : events.slice(0, end)) {
     const n = byId.get(e.node_id);
-    if (!n || (n === root && n.kind === "split") || (n === root && (e.phase === "recall" || e.phase === "propose"))) {
+    if (e.phase === "resume" && events[events.indexOf(e) - 1]?.phase === "answers") continue;  // answering is what started it
+    if (!n || (n === root && n.kind === "split") || (n === root && ["recall", "propose", "answers"].includes(e.phase))) {
       if (n === root && e.phase === "propose") blocks.push({ key: "p" + e.id, type: "say", text: e.payload.approach });
       if (describe(e) && !(task.status === "paused" && e === last)) loose(e);  // the pause gets its own box
       continue;
@@ -442,6 +446,7 @@ function blocksOf({ task, nodes, events }) {
   }
   if (task.status === "running" && last) blocks.push({ key: "live", type: "live", id: last.id, last });
   if (task.status === "running" && !last) blocks.push({ key: "live", type: "live", id: 0, last: { phase: "", payload: {}, ts: task.created_at } });
+  if (task.status === "waiting") blocks.push({ key: "ask-user", type: "questions", questions: events.findLast((e) => e.phase === "propose").payload.questions });
   if (task.status === "paused") blocks.push({ key: "paused", type: "paused", why: events.findLast((e) => e.phase === "paused")?.payload.error || "" });
   if (task.status === "succeeded" || task.status === "failed")
     blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at });
@@ -494,6 +499,32 @@ const DRAW = {
     return now() - b.last.ts > 2100 ? [line, quiet] : [line];
   },
   learning() { return [el("div", "live", pair("claude"), el("span", "", T("Claude is noting what the team learned")))]; },
+  questions(b) {
+    const form = el("form", "callout questions", el("h3", "", N(b.questions.length, "One question before the work starts", "{n} questions before the work starts")));
+    b.questions.forEach((q, i) => {
+      const own = el("input", "own"), set = el("fieldset", "", el("legend", "", q.question));
+      own.type = "text"; own.placeholder = T("Something else"); own.setAttribute("aria-label", T("Something else"));
+      for (const o of q.options) {
+        const r = el("input"); r.type = "radio"; r.name = "q" + i; r.value = o; r.checked = o === q.suggested;
+        r.onchange = () => { own.value = ""; };
+        set.append(el("label", "", r, el("span", "", o), o === q.suggested ? el("em", "", T("Suggested")) : null));
+      }
+      own.oninput = () => { for (const r of set.querySelectorAll("[type=radio]")) r.checked = own.value.trim() ? false : r.value === q.suggested; };
+      set.append(own);
+      form.append(set);
+    });
+    const go = el("button", "btn", T("Go with the suggestions")), err = el("span", "err");
+    form.append(el("div", "acts", go, err));
+    const given = () => [...form.querySelectorAll("fieldset")].map((s) => s.querySelector(".own").value.trim() || s.querySelector(":checked")?.value || "");
+    form.oninput = () => { go.textContent = given().every((a, i) => a === b.questions[i].suggested) ? T("Go with the suggestions") : T("Start with these answers"); };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const answers = given();
+      go.disabled = true; err.textContent = "";
+      try { await api(`/api/tasks/${cur.id}/answer`, { answers }); refresh(); } catch (e) { err.textContent = problem(e); go.disabled = false; }
+    };
+    return [form];
+  },
   paused(b) {
     const go = el("button", "btn", T("Resume")), err = el("span", "err");
     go.onclick = async () => {
@@ -576,7 +607,7 @@ function drawPanel({ task, nodes, events }) {
   for (const e of events) if (e.phase === "evidence") for (const how of ["added", "modified", "deleted"])
     for (const f of e.payload[how]) files.set(f, how === "modified" && files.get(f) === "added" ? "added" : how);
   if (!changed("panel", [task, nodes, [...files], events.filter((e) => e.phase === "propose" || e.phase === "replan").length])) return;
-  const panel = $("#panel"), top = panel.scrollTop, open = task.status === "running" || task.status === "paused";
+  const panel = $("#panel"), top = panel.scrollTop, open = ["running", "paused", "waiting"].includes(task.status);
   panel.replaceChildren(el("h2", "", T("Plan")));
 
   const root = nodes.find((n) => !n.parent_id);
@@ -600,7 +631,7 @@ function drawPanel({ task, nodes, events }) {
       panel.append(w);
     }
   };
-  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", T("Claude is still planning.")));
+  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : T("Claude is still planning.")));
   else if (root.kind === "split") draw(root);
   else {
     const b = el("button", "todo-item", statusIcon(root.status === "running" && task.status !== "running" ? "paused" : root.status), el("span", "", T("Doing it in one step")));
@@ -804,6 +835,8 @@ for (const id of ["cwd", "verify"]) {
   $("#" + id).oninput = fields;
   $("#" + id).onkeydown = (e) => { if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") { e.preventDefault(); openField(id, false); goal.focus(); } };
 }
+$("#ask").checked = store.get("ask") !== "0";
+$("#ask").onchange = () => store.set("ask", $("#ask").checked ? "1" : "0");
 $("#newtask").onsubmit = async (ev) => {
   ev.preventDefault();
   const err = $("#formerr"), cwd = $("#cwd").value.trim(), verify = $("#verify").value.trim();
@@ -811,7 +844,7 @@ $("#newtask").onsubmit = async (ev) => {
   if (verify && !cwd) { err.textContent = T("The verify command needs a folder to run in. Choose one first."); openField("cwd", true); return; }
   $("#go").disabled = true; err.textContent = "";
   try {
-    const { task_id } = await api("/api/tasks", { goal: goal.value.trim(), cwd: cwd || null, verify, mock: $("#mock").checked });
+    const { task_id } = await api("/api/tasks", { goal: goal.value.trim(), cwd: cwd || null, verify, mock: $("#mock").checked, questions: $("#ask").checked ? "ask" : "assume" });
     goal.value = ""; grow();
     openField("cwd", false); openField("verify", false);
     location.hash = "task=" + task_id;

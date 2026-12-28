@@ -11,18 +11,20 @@ const ZH = {
   "Can't reach the harness. Is 'harness serve' still running?": "連不上 harness。請確認 harness serve 還在執行。",
   "Practice: {id}": "練習：{id}", "Harness": "Harness", "Claude": "Claude", "Antigravity": "Antigravity",
   "{s}s": "{s} 秒", "{m}m {s}s": "{m} 分 {s} 秒", "{h}h {m}m": "{h} 小時 {m} 分",
-  "Succeeded": "成功", "Failed": "失敗", "Running": "執行中", "Paused": "已暫停", "Passed": "通過",
+  "Succeeded": "成功", "Failed": "失敗", "Running": "執行中", "Paused": "已暫停", "Needs your answer": "等你回答", "Passed": "通過",
 
   // new task
   "What should the team work on?": "想讓團隊做什麼？", "Task": "任務", "Describe the result you want": "描述你想要的成果",
   "Folder": "資料夾", "Verify": "驗證", "Verify with": "驗證指令", "The folder the team works in": "團隊工作的資料夾",
   "A command that must exit 0 for the task to pass": "這個指令必須成功（結束代碼 0），任務才算通過",
+  "Ask me first": "先問我", "If something important is unclear, Claude asks up to 3 questions before it starts. When off, it goes with its own suggestions.": "有重要的地方不清楚時，Claude 會先問最多 3 個問題再開始。關掉的話，就直接照 Claude 的建議做。",
   "Mock executor": "模擬執行", "Use a stand-in for Antigravity that changes nothing": "用替身代替 Antigravity，不會改動任何東西",
   "Start task": "開始任務", "Start task (Enter)": "開始任務（Enter）",
   "Antigravity isn't connected, so tasks run with a stand-in that changes nothing. To connect it, set this in harness.toml and restart:": "Antigravity 還沒連接，所以任務會用替身執行，不會改動任何東西。要連接的話，請在 harness.toml 設定下面這項，然後重新啟動：",
   "The verify command needs a folder to run in. Choose one first.": "驗證指令需要在資料夾裡執行，請先選擇資料夾。",
 
   // what happened in a task
+  "You answered": "你的回答", "Went with the suggested answers": "照建議的答案進行",
   "Resumed": "繼續執行", "Planned {n} step": "規劃了 {n} 個步驟", "Planned {n} steps": "規劃了 {n} 個步驟", "Planned the work": "規劃好做法",
   "Steps:": "步驟：", "Instructions for Antigravity:": "給 Antigravity 的指示：", "Done when:": "完成條件：",
   "Sent to Antigravity": "交給 Antigravity", "Sent to Antigravity again": "再次交給 Antigravity", "Sent back to Antigravity": "退回給 Antigravity 修正",
@@ -55,6 +57,8 @@ const ZH = {
   // the task page
   "Show all": "顯示全部", "Show less": "收起", "Doing it in one step": "一個步驟完成", "{n} runs": "執行 {n} 次",
   "Finished steps are kept.": "做完的步驟都保留著。", "Resume": "繼續",
+  "One question before the work starts": "開始前想先確認一件事", "{n} questions before the work starts": "開始前想先確認 {n} 件事",
+  "Something else": "其他答案", "Suggested": "建議", "Start with these answers": "照這些答案開始", "Go with the suggestions": "照建議做", "Work starts after you answer.": "你回答後就會開始。",
   "The goal was not met": "目標沒有達成", "Done.": "完成。", "No result was recorded.": "沒有留下結果。",
   "Copy": "複製", "Copied": "已複製", "Couldn't copy": "無法複製", "New task in this folder": "在這個資料夾開新任務", "Took {time}": "花了 {time}",
   "Plan": "計畫", "Claude is still planning.": "Claude 還在規劃。", "Files changed": "改過的檔案", "None so far.": "目前沒有。",
@@ -97,6 +101,7 @@ const ZH_SERVER = [
   [/^A verify command needs a working folder to run in$/, "驗證指令需要在資料夾裡執行，請先選擇資料夾。"],
   [/^A practice round is already running$/, "已經有一回合練習正在進行"],
   [/^The task's working folder is gone: (.*)$/, "任務的資料夾已經不在了：{1}"],
+  [/^This task isn't waiting for answers.*$/, "這個任務沒有在等你回答，可能已經開始了。"],
   [/^Only a paused task can be resumed; this one is .*$/, "只有暫停的任務可以繼續。"],
   [/^This task is not running$/, "這個任務沒有在執行。"],
   [/^This task belongs to a practice round.*$/, "這個任務屬於練習回合，請到成績單停止整個回合。"],

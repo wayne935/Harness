@@ -10,7 +10,7 @@
 
 A local, general-purpose agent harness. **Claude orchestrates, Antigravity executes**, and the team is meant to get better with every task.
 
-It follows a two-level recursion:
+It follows a two-level recursion. The names come from Google's [Harness²](https://github.com/google-research/harness2) ([paper](https://arxiv.org/abs/2610.14224)), but Level 1 works differently: Harness² edits the agent's own setup (prompts, tools, skills), reruns the same task with each version and merges the edits that helped. This project leaves the setup alone and splits the *task* into smaller, checkable goals. Only lessons and automatic checks carry over to later tasks.
 
 - **Level 1, task-level recursion: Propose → Probe → Compose** (built, step 1)
   - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
@@ -207,6 +207,7 @@ You can chat with Claude in the Claude Desktop app and let it hand work to the h
 |---|---|
 | `start_task` | Starts a task in the background and returns its id and dashboard link at once |
 | `task_status` | Status, step counts, recent events, the result and what the team learned |
+| `answer_questions` | Answers the questions a waiting task asked, so the work starts |
 | `resume_task` | Carries on with a paused task |
 | `list_tasks` | Recent tasks |
 | `find_lessons` | Lessons that fit a few words about the job |
@@ -306,6 +307,21 @@ harness serve             # dashboard at http://127.0.0.1:8765
 harness doctor            # check Claude, agy-bridge and your config
 ```
 
+## Questions before the work starts
+
+When a goal leaves something open that would change the result, Claude can ask up to 3 questions first, each with a suggested answer. Clear goals start at once.
+
+- **On the dashboard**, "Ask me first" is on by default. The task waits, marked with a question mark, until you pick answers, write your own, or press **Go with the suggestions**. Turn it off for work you leave running overnight: Claude then uses its own suggestions, and the task shows which ones.
+- **In Claude Desktop**, the questions come with `task_status`, and `answer_questions` answers them. `start_task(ask_first=false)` never waits.
+- **On the command line** it is off unless you ask for it:
+
+```powershell
+harness run "Export the orders" --cwd C:\work\app --questions ask      # or: assume
+harness answer <task_id>                                               # Enter takes the suggested answer
+```
+
+Your answers go with every later step and are what the result is judged against. Nothing is executed while a task waits, and an answer different from the suggestion makes Claude plan again.
+
 ## Verify, pause and resume
 
 ```powershell
@@ -328,7 +344,7 @@ A bigger test for the team, with hidden acceptance tests and a control group, is
 
 `harness serve` opens a local page, laid out like a chat app: your tasks on the left, the one you picked in the middle, its overview on the right.
 
-- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command and mock executor are buttons under the text.
+- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command, "Ask me first" and mock executor are buttons under the text.
 - **A task** reads top to bottom: your request, Claude's plan, one box per step, the result, and what the team learned. The dot on each line says who did it (orange Claude, blue Antigravity, hollow the harness); click a line for the full prompt, output, diff or feedback. Finished steps fold away, and failed ones stay open. While it runs, the last line says who has the work now and for how long.
 - **The overview** lists the plan, including steps that haven't started, the files changed, and the folder, verify command and id. Click a step to jump to it.
 - **Lessons:** the playbook, with how often each lesson was used, how many of those tasks succeeded, how often reflections confirmed it, and its history linked back to tasks. Retire or restore lessons and automatic checks by hand.
@@ -415,7 +431,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `claude-desktop/` | Desktop config example and the `harness` Skill |
 | `harness/static/` | Dashboard page: `index.html`, `style.css`, `app.js` (no build step) |
 | `harness/config.py` | Settings from `harness.toml` and environment variables |
-| `harness/cli.py` | `harness run / resume / list / show / lessons / checks / practice / serve / doctor / mcp` |
+| `harness/cli.py` | `harness run / answer / resume / list / show / lessons / checks / practice / serve / doctor / mcp` |
 
 ## Tests
 

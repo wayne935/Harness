@@ -20,6 +20,7 @@
   <symbol id="i-check" viewBox="0 0 20 20"><path d="m4.5 10.5 3.75 3.75 7.25-8.5"/></symbol>
   <symbol id="i-x" viewBox="0 0 20 20"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></symbol>
   <symbol id="i-pause" viewBox="0 0 20 20"><path d="M7.25 5v10M12.75 5v10"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 20 20"><path d="M7.25 7.5a2.75 2.75 0 1 1 4.1 2.4c-.85.5-1.35 1-1.35 2.1M10 15v.01"/></symbol>
   <symbol id="i-stop" viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/></symbol>
   <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 15.75V4.5M5 9.25l5-5 5 5"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 20 20"><path d="m7.5 5 5 5-5 5"/></symbol>
@@ -67,6 +68,7 @@
           <div class="tools">
             <button type="button" class="pill" id="b-cwd" data-t="title" aria-expanded="false" title="The folder the team works in"><svg class="i"><use href="#i-folder"/></svg><span>Folder</span></button>
             <button type="button" class="pill" id="b-verify" data-t="title" aria-expanded="false" title="A command that must exit 0 for the task to pass"><svg class="i"><use href="#i-check"/></svg><span>Verify</span></button>
+            <label class="pill toggle" data-t="title" title="If something important is unclear, Claude asks up to 3 questions before it starts. When off, it goes with its own suggestions."><input type="checkbox" id="ask" checked><span data-t="text">Ask me first</span></label>
             <label class="pill toggle" data-t="title" title="Use a stand-in for Antigravity that changes nothing"><input type="checkbox" id="mock"><span data-t="text">Mock executor</span></label>
             <span class="model" id="model"></span>
             <button class="send" id="go" data-t="aria-label title" aria-label="Start task" title="Start task (Enter)" disabled><svg class="i"><use href="#i-up"/></svg></button>

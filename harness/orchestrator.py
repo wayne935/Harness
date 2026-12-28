@@ -22,6 +22,12 @@ from .evidence import NEW_GROUP, kill_tree
 
 
 # --- what Claude returns for each phase --------------------------------------
+class Question(BaseModel):
+    question: str = Field(description="One short question for the user, in the language of the goal.")
+    options: list[str] = Field(description="2 to 4 short, concrete answers to choose from.")
+    suggested: str = Field(description="The option you would pick, copied exactly.")
+
+
 class Proposal(BaseModel):
     approach: str = Field(description="One or two sentences on how to tackle the goal.")
     kind: Literal["atomic", "split"] = Field(
@@ -36,6 +42,7 @@ class Proposal(BaseModel):
     subgoals: list[str] = Field(
         description="For 'split': ordered sub-goals, each self-contained. For 'atomic': empty list."
     )
+    questions: list[Question] = Field(default=[], description="Questions for the user before work starts. Usually empty.")
 
 
 class Check(BaseModel):
@@ -102,9 +109,28 @@ class Grade(BaseModel):
     notes: str = Field(description="Which rubric points were met or missed, briefly.")
 
 
+MAX_QUESTIONS = 3
+
+
+def tidy_questions(questions: list[Question]) -> list[Question]:
+    """Within the limit, and always with the suggested answer among the options."""
+    out = []
+    for q in questions:
+        options = list(dict.fromkeys(o.strip() for o in q.options if o.strip()))
+        suggested = q.suggested.strip() or (options[0] if options else "")
+        if not q.question.strip() or not suggested:
+            continue
+        if suggested not in options:
+            options.insert(0, suggested)
+        out.append(Question(question=q.question.strip(), options=options[:4] if suggested in options[:4]
+                            else [suggested, *options[:3]], suggested=suggested))
+    return out[:MAX_QUESTIONS]
+
+
 # --- interface the loop depends on (lets tests swap in a fake) ---------------
 class Orchestrator(Protocol):
-    async def propose(self, goal: str, context: str, depth: int, max_depth: int, max_subtasks: int, lessons: str = "") -> Proposal: ...
+    async def propose(self, goal: str, context: str, depth: int, max_depth: int, max_subtasks: int, lessons: str = "",
+                      ask: bool = False) -> Proposal: ...
     async def check(self, goal: str, proposal: Proposal, output: str, evidence: str = "") -> Check: ...
     async def replan(self, goal: str, approach: str, children: list[tuple[str, str, bool]], problem: str,
                      remaining: list[str], max_subtasks: int, can_replace: bool) -> Replan: ...
@@ -149,7 +175,7 @@ class ClaudeOrchestrator:
             raise RuntimeError("Claude's answer was cut off (max_tokens)")
         return response.parsed_output
 
-    async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons="") -> Proposal:
+    async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons="", ask=False) -> Proposal:
         can_split = depth < max_depth
         prompt = (
             f"GOAL:\n{goal}\n\n"
@@ -162,6 +188,13 @@ class ClaudeOrchestrator:
                 else "You are at max depth: you MUST choose 'atomic'."
             )
             + "\n\nPropose how to accomplish this goal."
+            + (
+                f"\n\nThe user can be asked first. Fill `questions` (at most {MAX_QUESTIONS}) only when the goal leaves "
+                "something open that would change what gets delivered, and neither the goal, the context nor the lessons "
+                "settle it. Don't ask about details a competent colleague would just decide, or what the executor can "
+                "look up. Most goals need no questions. Either way, propose the plan that fits your suggested answers."
+                if ask else "\n\nLeave `questions` empty: nobody can be asked now."
+            )
         )
         p: Proposal = await self._ask(prompt, Proposal)
         if not can_split and p.kind == "split":  # enforce the depth limit regardless
@@ -169,6 +202,7 @@ class ClaudeOrchestrator:
             p.instructions = p.instructions or f"{goal}\n\nApproach: {p.approach}"
             p.subgoals = []
         p.subgoals = p.subgoals[:max_subtasks]
+        p.questions = tidy_questions(p.questions) if ask else []
         return p
 
     async def check(self, goal, proposal, output, evidence="") -> Check:

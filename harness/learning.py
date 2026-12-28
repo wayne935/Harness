@@ -90,6 +90,9 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
                 lines += [f"{ind}  sub-goal: {s}" for s in p["subgoals"]]
             else:
                 lines.append(f"{ind}  criteria: {'; '.join(p['success_criteria'])}")
+        elif ph == "answers":
+            who = "ASSUMED (nobody was asked)" if p["assumed"] else "ANSWERED BY THE USER"
+            lines += [f"{ind}{who}: {a['question']} -> {a['answer']}" for a in p["answers"]]
         elif ph == "recall":
             lines.append(f"{ind}RECALLED LESSONS: {', '.join(x['id'] for x in p['lessons'])}")
         elif ph == "probe_send" and p.get("follow_up"):

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     goal TEXT NOT NULL,
     cwd TEXT,
-    status TEXT NOT NULL,          -- running | paused | succeeded | failed
+    status TEXT NOT NULL,          -- running | waiting (for answers) | paused | succeeded | failed
     result TEXT,
     created_at REAL NOT NULL,
     finished_at REAL,
@@ -196,16 +196,17 @@ class Store:
             "UPDATE tasks SET status = ?, result = ?, finished_at = ? WHERE id = ?",
             (status, result, time.time(), task_id),
         )
-        if status != "paused":
+        if status not in ("paused", "waiting"):
             self.conn.execute("DELETE FROM snapshots WHERE task_id = ?", (task_id,))
         self.conn.commit()
 
-    def claim_paused(self, task_id: str, force: bool = False) -> bool:
-        """Mark a paused task as running again. False if it isn't paused (so two resumes can't both start).
+    def claim_paused(self, task_id: str, force: bool = False, status: str = "paused") -> bool:
+        """Mark a paused (or waiting) task as running again. False if it isn't (so two resumes can't both start).
         `force` also takes over a task still marked running, left behind by a crash or a closed window."""
         cur = self.conn.execute(
             "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL, pid = ? WHERE id = ? AND "
-            + ("status IN ('paused', 'running')" if force else "status = 'paused'"), (os.getpid(), task_id))
+            + ("status IN ('paused', 'running')" if force else "status = ?"),
+            (os.getpid(), task_id) if force else (os.getpid(), task_id, status))
         self.conn.commit()
         return cur.rowcount == 1
 

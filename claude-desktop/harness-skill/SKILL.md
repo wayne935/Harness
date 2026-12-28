@@ -28,6 +28,9 @@ follow them when you plan or write the goal.
 - `start_task` returns at once with a task id and a dashboard link. Share the link.
 - Tasks take minutes. Do not loop on `task_status`. Check it when the user asks, or once
   after a pause. Report the status, how many steps succeeded or failed and the result.
+- If a task is `waiting`, put its `questions` to the user with the suggested answers, then call
+  `answer_questions`. Don't pick for them, unless they said to go with the suggestions.
+- If the user won't be around (overnight work), start with `ask_first=false`.
 - If a task is `paused` (a usage limit, for example), say why and offer `resume_task`.
   Finished steps are kept.
 - If a task failed, read `recent_events`, explain why in plain words, and offer one
