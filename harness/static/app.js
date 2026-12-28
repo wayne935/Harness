@@ -464,7 +464,7 @@ function blocksOf({ task, nodes, events }) {
   if (task.status === "running" && last) blocks.push({ key: "live", type: "live", id: last.id, last });
   if (task.status === "running" && !last) blocks.push({ key: "live", type: "live", id: 0, last: { phase: "", payload: {}, ts: task.created_at } });
   if (task.status === "waiting") blocks.push({ key: "ask-user", type: "questions", questions: events.findLast((e) => e.phase === "propose").payload.questions });
-  if (task.status === "paused") blocks.push({ key: "paused", type: "paused", why: events.findLast((e) => e.phase === "paused")?.payload.error || "" });
+  if (task.status === "paused") blocks.push({ key: "paused", type: "paused", why: events.findLast((e) => e.phase === "paused")?.payload.error || "", at: config?.auto_resume ? task.resume_at : null });
   // each step's last look at its sources is what the result rests on
   const claims = [...new Map(events.filter((e) => e.phase === "sources").map((e) => [e.node_id, e.payload.claims])).values()].flat();
   if (task.status === "succeeded" || task.status === "failed")
@@ -550,7 +550,16 @@ const DRAW = {
       go.disabled = true; err.textContent = "";
       try { await api(`/api/tasks/${cur.id}/resume`, {}); refresh(); } catch (e) { err.textContent = problem(e); go.disabled = false; }
     };
-    return [el("div", "callout", el("h3", "", icon("pause", "st paused"), T("Paused")), el("p", "", fromServer(b.why)), el("p", "", T("Finished steps are kept.")), el("div", "acts", go, err))];
+    const acts = el("div", "acts", go);
+    if (b.at) {
+      const stay = el("button", "link", T("Stay paused"));
+      stay.onclick = async () => { stay.disabled = true; try { await api(`/api/tasks/${cur.id}/stay-paused`, {}); refresh(); } catch (e) { err.textContent = problem(e); stay.disabled = false; } };
+      go.textContent = T("Resume now");
+      acts.append(stay);
+    }
+    acts.append(err);
+    return [el("div", "callout", el("h3", "", icon("pause", "st paused"), T("Paused")), el("p", "", fromServer(b.why)),
+      el("p", "", b.at ? T("Carries on by itself at {time}, if this dashboard is running then. Finished steps are kept.", { time: when(b.at) }) : T("Finished steps are kept.")), acts)];
   },
   result(b) {
     const out = [];

@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -81,6 +83,8 @@ class NewTask(BaseModel):
 class Answers(BaseModel):
     answers: list[str] | None = Field(None, description="One per question, in order. Blank or missing: the suggested answer")
 
+RESUME_POLL = 20  # seconds between looks for tasks whose usage limit is over
+
 
 def create_app(
     settings: Settings | None = None,
@@ -90,7 +94,15 @@ def create_app(
     settings = settings or Settings.from_env()
     store = store or Store(settings.db_path)
     make_orch = orchestrator_factory or (lambda: make_orchestrator(settings))
-    app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        clock = asyncio.create_task(resume_when_due()) if settings.auto_resume else None
+        yield
+        if clock:
+            clock.cancel()
+
+    app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.store = store
     app.state.running: dict[str, asyncio.Task] = {}  # tasks started from this dashboard, by task id
     app.state.round_task = None
@@ -117,6 +129,7 @@ def create_app(
             "max_attempts": settings.max_attempts,
             "agy_configured": bool(settings.agy_command),
             "learn": settings.learn,
+            "auto_resume": settings.auto_resume,
             "db_path": str(settings.db_path),
         }
 
@@ -268,10 +281,13 @@ def create_app(
     async def resume_task(task_id: str, request: Request):
         """Carry on with a paused task."""
         _guard_local(request)
-        task = store.task(task_id)
-        if not task:
+        if not store.task(task_id):
             raise HTTPException(404, "No such task")
-        mock = bool(task["options"].get("mock"))
+        carry_on(task_id)
+        return {"task_id": task_id}
+
+    def carry_on(task_id: str) -> None:
+        mock = bool(store.task(task_id)["options"].get("mock"))
         if not mock and not settings.agy_command:
             raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached.")
         try:
@@ -279,7 +295,24 @@ def create_app(
         except CannotResume as e:
             raise HTTPException(409, str(e))
         launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
+
+    @app.post("/api/tasks/{task_id}/stay-paused")
+    async def stay_paused(task_id: str, request: Request):
+        """Don't carry on by itself when the usage limit is over."""
+        _guard_local(request)
+        if not store.task(task_id):
+            raise HTTPException(404, "No such task")
+        store.set_resume_at(task_id, None)
         return {"task_id": task_id}
+
+    async def resume_when_due():
+        while True:
+            for tid in store.due(time.time()):
+                try:
+                    carry_on(tid)
+                except HTTPException:  # its folder is gone, say: the person has to look at it
+                    store.set_resume_at(tid, None)
+            await asyncio.sleep(RESUME_POLL)
 
     @app.post("/api/tasks/{task_id}/answer", status_code=202)
     async def answer_task(task_id: str, body: Answers, request: Request):

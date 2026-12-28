@@ -37,10 +37,11 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from dataclasses import dataclass
 
 from . import checks as checklib
-from . import evidence, learning, sources
+from . import evidence, learning, limits, sources
 from .config import Settings
 from .executor import ExecResult, Executor
 from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
@@ -614,5 +615,9 @@ def pause(store: Store, task_id: str, error: BaseException) -> None:
         why = "the window or computer running it was closed"
     else:
         why = f"{type(error).__name__}: {error}"
+    # a practice task belongs to a round that has moved on; carrying on later would do nothing for its score
+    practice = store.task(task_id)["goal"].startswith("[practice: ")
+    at = None if practice or not isinstance(error, Exception) else limits.resume_at(str(error), time.time())
     store.log(task_id, None, "harness", "paused", {"error": why})
     store.finish_task(task_id, "paused", f"Paused: {why}\n\nFinished steps are kept. Carry on with: harness resume {task_id}")
+    store.set_resume_at(task_id, at)

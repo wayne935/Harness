@@ -57,7 +57,8 @@ const ZH = {
 
   // the task page
   "Show all": "顯示全部", "Show less": "收起", "Doing it in one step": "一個步驟完成", "{n} runs": "執行 {n} 次",
-  "Finished steps are kept.": "做完的步驟都保留著。", "Resume": "繼續",
+  "Finished steps are kept.": "做完的步驟都保留著。", "Resume now": "現在就繼續", "Stay paused": "不要自動繼續",
+  "Carries on by itself at {time}, if this dashboard is running then. Finished steps are kept.": "只要 harness 那時還開著，{time} 會自動繼續。做完的步驟都保留著。", "Resume": "繼續",
   "One question before the work starts": "開始前想先確認一件事", "{n} questions before the work starts": "開始前想先確認 {n} 件事",
   "Something else": "其他答案", "Suggested": "建議", "Start with these answers": "照這些答案開始", "Go with the suggestions": "照建議做", "Work starts after you answer.": "你回答後就會開始。",
   "The goal was not met": "目標沒有達成", "Done.": "完成。", "No result was recorded.": "沒有留下結果。",
@@ -103,6 +104,7 @@ const ZH_SERVER = [
   [/^A practice round is already running$/, "已經有一回合練習正在進行"],
   [/^The task's working folder is gone: (.*)$/, "任務的資料夾已經不在了：{1}"],
   [/^This task isn't waiting for answers.*$/, "這個任務沒有在等你回答，可能已經開始了。"],
+  [/^RuntimeError: (You've hit your .* limit.*)$/, "Claude 的用量到上限了：{1}"],
   [/^the page doesn't exist \((.*)\)$/, "這個網頁不存在（{1}）"],
   [/^the site refused \((.*)\)$/, "網站拒絕讀取（{1}）"],
   [/^not a text page \((.*)\)$/, "不是文字網頁（{1}），沒有讀取"],

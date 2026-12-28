@@ -112,3 +112,13 @@ def test_port_in_use_is_explained():
         s.listen()
         with pytest.raises(SystemExit, match="already running"):
             serve(port=s.getsockname()[1])
+
+
+def test_schemas_survive_the_windows_command_line():
+    """They are passed as an argument to claude.cmd, where these characters mean something and 8191 is the limit."""
+    import json
+
+    from harness import orchestrator as o
+    for schema in (o.Proposal, o.Check, o.SourcedCheck, o.Composition, o.Replan, o.Reflection, o.Grade):
+        text = json.dumps(schema.model_json_schema(), separators=(",", ":"))
+        assert not set(text) & set("&|<>^%!\n") and text.isascii() and len(text) < 6000, schema.__name__

@@ -373,7 +373,10 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
             raise RuntimeError(f"Claude Code returned an error: {str(data.get('result') or data)[:1500]}")
         payload = data.get("structured_output")
         if payload is None:  # older CLI: fall back to the text answer
-            payload = _extract_json(data.get("result", ""))
+            try:
+                payload = _extract_json(data.get("result") or "")
+            except (json.JSONDecodeError, IndexError):  # keep the words: they may say that a limit was reached
+                raise RuntimeError(f"Claude Code answered without the expected data: {str(data.get('result'))[:1500]}")
         return schema.model_validate(payload)
 
 

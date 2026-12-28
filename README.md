@@ -334,6 +334,7 @@ harness resume <task_id> --force                        # ...still marked runnin
 
 - **Verify command:** the harness runs it in the working folder after each step and shows Claude the result. It must exit 0 at the end for the task to pass, whatever Claude thinks. When it fails, the output goes straight back to Antigravity. It is a shell command on your computer, so it only ever comes from you: the command line or the dashboard form. Claude Desktop can't set one, and the harness never runs a command an agent suggested.
 - **Pause:** if Claude can't be reached (for example, a usage limit), if Antigravity errors twice in a row, or if you press Ctrl+C, the task becomes `paused` instead of failed. Short-lived Claude errors are retried first.
+- **After a usage limit:** Claude's message says when the limit resets. If `harness serve` is running then, the task carries on by itself a couple of minutes later, including one started with `harness run`. The dashboard shows the time, with **Stay paused** if you'd rather keep the fresh allowance for something else. Set `auto_resume = false` to turn this off. The computer has to be awake; after sleep it carries on when it wakes. Antigravity limits and practice rounds don't resume by themselves.
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
 - **What Claude sees:** diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
 
@@ -419,6 +420,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `max_subtasks` | `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
 | `max_replans` | `HARNESS_MAX_REPLANS` | `2` | New plans per split goal after a failure, and repair rounds at the end |
 | `claude_retries` | `HARNESS_CLAUDE_RETRIES` | `2` | Retries of a failed Claude call before the task is paused |
+| `auto_resume` | `HARNESS_AUTO_RESUME` | `true` | The dashboard carries on by itself once a Claude usage limit is over |
 | `check_sources` | `HARNESS_CHECK_SOURCES` | `true` | Open the pages a research answer cites and check that they say so |
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
@@ -440,6 +442,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
 | `harness/sources.py` | Opens cited public web pages and settles which statements they back |
+| `harness/limits.py` | Reads when a Claude usage limit resets |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |
 | `harness/mcp_server.py` | MCP server for Claude Desktop, a thin client over the dashboard API |

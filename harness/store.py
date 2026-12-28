@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at REAL NOT NULL,
     finished_at REAL,
     options TEXT NOT NULL DEFAULT '{}',  -- JSON: verify command, mock executor
-    pid INTEGER                    -- the process running it, to notice when that is gone
+    pid INTEGER,                   -- the process running it, to notice when that is gone
+    resume_at REAL                 -- paused by a usage limit: when the dashboard carries on by itself
 );
 -- What the working folder looked like when a step began, so a resumed step can still tell
 -- what changed. node_id '' is the whole task. Deleted when the task finishes.
@@ -176,7 +177,7 @@ class Store:
         self.conn.executescript(SCHEMA)
         # columns added after the first version, for a harness.db from before
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}
-        for name, kind in (("options", "TEXT NOT NULL DEFAULT '{}'"), ("pid", "INTEGER")):
+        for name, kind in (("options", "TEXT NOT NULL DEFAULT '{}'"), ("pid", "INTEGER"), ("resume_at", "REAL")):
             if name not in have:
                 self.conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
         self.conn.commit()
@@ -204,11 +205,20 @@ class Store:
         """Mark a paused (or waiting) task as running again. False if it isn't (so two resumes can't both start).
         `force` also takes over a task still marked running, left behind by a crash or a closed window."""
         cur = self.conn.execute(
-            "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL, pid = ? WHERE id = ? AND "
+            "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL, resume_at = NULL, pid = ? WHERE id = ? AND "
             + ("status IN ('paused', 'running')" if force else "status = ?"),
             (os.getpid(), task_id) if force else (os.getpid(), task_id, status))
         self.conn.commit()
         return cur.rowcount == 1
+
+    def set_resume_at(self, task_id: str, at: float | None) -> None:
+        self.conn.execute("UPDATE tasks SET resume_at = ? WHERE id = ? AND status = 'paused'", (at, task_id))
+        self.conn.commit()
+
+    def due(self, now: float) -> list[str]:
+        """Tasks paused by a usage limit that is over by now, oldest first."""
+        return [r["id"] for r in self.conn.execute(
+            "SELECT id FROM tasks WHERE status = 'paused' AND resume_at <= ? ORDER BY created_at", (now,))]
 
     def save_snapshot(self, task_id: str, node_id: str, snap: dict) -> None:
         self.conn.execute("INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?)", (task_id, node_id, json.dumps(snap)))

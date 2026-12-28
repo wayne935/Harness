@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 
 from . import sources
 from .config import Settings, clean_path
@@ -51,7 +52,7 @@ async def _run(args, settings: Settings) -> int:
         ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else "")) if v})
     print(f"Task {task_id} started")
     return await _finish(store, task_id, executor, lambda ex: Harness(settings, store, orch, ex).run_task(
-        args.goal, cwd, task_id=task_id))
+        args.goal, cwd, task_id=task_id), settings.auto_resume)
 
 
 async def _resume(args, settings: Settings) -> int:
@@ -71,10 +72,10 @@ async def _resume(args, settings: Settings) -> int:
         print(e, file=sys.stderr)
         return 1
     return await _finish(store, args.task_id, executor, lambda ex: Harness(settings, store, orch, ex).resume_task(
-        args.task_id, claimed=True))
+        args.task_id, claimed=True), settings.auto_resume)
 
 
-async def _finish(store: Store, task_id: str, executor, go) -> int:
+async def _finish(store: Store, task_id: str, executor, go, auto_resume: bool = True) -> int:
     """Run or resume a task to its end, and print how it went."""
     try:
         async with executor:
@@ -83,6 +84,10 @@ async def _finish(store: Store, task_id: str, executor, go) -> int:
         if store.task(task_id)["status"] == "running":  # the executor didn't even start
             pause(store, task_id, e)
         print(f"\nTask {task_id}: {store.task(task_id)['status'].upper()}\n\n{store.task(task_id)['result']}", file=sys.stderr)
+        at = store.task(task_id)["resume_at"]
+        if at and auto_resume:
+            print(f"If the dashboard (harness serve) is running then, it carries on by itself at "
+                  f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}.", file=sys.stderr)
         if isinstance(e, Exception):
             return 2
         raise
