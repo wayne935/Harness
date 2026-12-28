@@ -186,18 +186,20 @@ def build_server(api: HarnessAPI) -> MCPServer:
         return {"dashboard": url, **cfg}
 
     @mcp.tool()
-    def start_task(goal: str, cwd: str | None = None, mock: bool = False, ask_first: bool = True) -> dict:
+    def start_task(goal: str, cwd: str | None = None, mock: bool = False, unattended: bool = False) -> dict:
         """Start a task in the background and return its id right away.
 
         goal: what to achieve, with success criteria if you know them.
         cwd: folder on this computer the executor works in (absolute path). Omit for research-only tasks.
         mock: fake the executor (only to test the plumbing; nothing real gets done).
-        ask_first: if the goal leaves something important open, the task waits with up to 3 questions; get them with
-            task_status after about a minute. Set false when the user won't be around: the team then goes with its
-            own suggestions.
+        unattended: false: if the goal leaves something important open, the task waits with up to 3 questions; get
+            them with task_status after about a minute. Set true only when the user said the task should run without
+            them (overnight, say): the team goes with its own suggestions, and after a Claude usage limit it carries
+            on by itself, which uses the fresh allowance.
         """
         r = api.call("POST", "/api/tasks", {"goal": goal, "cwd": cwd, "mock": mock,
-                                              "questions": "ask" if ask_first else "assume"})
+                                              "questions": "assume" if unattended else "ask",
+                                              "auto_resume": unattended})
         return {
             "task_id": r["task_id"],
             "dashboard": f"{url}/#task={r['task_id']}",

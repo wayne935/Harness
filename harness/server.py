@@ -80,6 +80,12 @@ class NewTask(BaseModel):
     questions: Literal["ask", "assume", "off"] = Field(
         "off", description="If the goal is unclear: ask the user first, go with Claude's suggestions, or don't look")
 
+    auto_resume: bool = Field(False, description="Carry on by itself when a Claude usage limit is over")
+
+
+class AutoResume(BaseModel):
+    on: bool
+
 
 class Answers(BaseModel):
     answers: list[str] | None = Field(None, description="One per question, in order. Blank or missing: the suggested answer")
@@ -98,10 +104,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        clock = asyncio.create_task(resume_when_due()) if settings.auto_resume else None
+        clock = asyncio.create_task(resume_when_due())
         yield
-        if clock:
-            clock.cancel()
+        clock.cancel()
 
     app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.store = store
@@ -130,7 +135,6 @@ def create_app(
             "max_attempts": settings.max_attempts,
             "agy_configured": bool(settings.agy_command),
             "learn": settings.learn,
-            "auto_resume": settings.auto_resume,
             "db_path": str(settings.db_path),
         }
 
@@ -251,7 +255,7 @@ def create_app(
 
         # On the task itself, not inside run(): a round stopped before it began never enters run().
         t = asyncio.create_task(run())
-        t.add_done_callback(lambda t: (t.cancelled() or t.exception()) and store.finish_round(round_id))
+        t.add_done_callback(lambda t: (t.cancelled() or t.exception()) and store.finish_round(round_id, "stopped"))
         app.state.round_task = t
         return {"round_id": round_id}
 
@@ -274,7 +278,8 @@ def create_app(
             raise HTTPException(400, "A verify command needs a working folder to run in")
 
         task_id = store.create_task(goal, cwd, {k: v for k, v in (
-            ("verify", verify), ("mock", body.mock), ("questions", body.questions if body.questions != "off" else "")) if v})
+            ("verify", verify), ("mock", body.mock), ("questions", body.questions if body.questions != "off" else ""),
+            ("auto_resume", body.auto_resume)) if v})
         launch(task_id, body.mock, lambda h: h.run_task(goal, cwd, task_id=task_id))
         return {"task_id": task_id}
 
@@ -297,14 +302,19 @@ def create_app(
             raise HTTPException(409, str(e))
         launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
 
-    @app.post("/api/tasks/{task_id}/stay-paused")
-    async def stay_paused(task_id: str, request: Request):
-        """Don't carry on by itself when the usage limit is over."""
+    @app.post("/api/tasks/{task_id}/auto-resume")
+    async def auto_resume(task_id: str, body: AutoResume, request: Request):
+        """Choose whether a task carries on by itself when a Claude usage limit is over."""
         _guard_local(request)
-        if not store.task(task_id):
+        task = store.task(task_id)
+        if not task:
             raise HTTPException(404, "No such task")
-        store.set_resume_at(task_id, None)
-        return {"task_id": task_id}
+        if task["status"] != "paused":
+            raise HTTPException(409, "This task is not paused")
+        paused = next((e["payload"] for e in reversed(store.events(task_id)) if e["phase"] == "paused"), {})
+        store.set_option(task_id, "auto_resume", body.on)
+        store.set_resume_at(task_id, paused.get("limit_over_at") if body.on else None)
+        return {"task_id": task_id, "resume_at": store.task(task_id)["resume_at"]}
 
     async def resume_when_due():
         while True:

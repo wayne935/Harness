@@ -17,7 +17,8 @@ const ZH = {
   "What should the team work on?": "想讓團隊做什麼？", "Task": "任務", "Describe the result you want": "描述你想要的成果",
   "Folder": "資料夾", "Verify": "驗證", "Verify with": "驗證指令", "The folder the team works in": "團隊工作的資料夾",
   "A command that must exit 0 for the task to pass": "這個指令必須成功（結束代碼 0），任務才算通過",
-  "Ask me first": "先問我", "If something important is unclear, Claude asks up to 3 questions before it starts. When off, it goes with its own suggestions.": "有重要的地方不清楚時，Claude 會先問最多 3 個問題再開始。關掉的話，就直接照 Claude 的建議做。",
+  "Don't wait for me": "不用等我",
+  "For work you leave running. Claude goes with its own suggestions instead of asking you when something is unclear, and after a Claude usage limit it carries on by itself, which uses the new allowance.": "適合離開後讓它自己跑的工作。有不清楚的地方，Claude 會照自己的建議做，不會停下來問你；碰到 Claude 用量上限時，重置後會自動繼續，這會用到新的額度。",
   "Mock executor": "模擬執行", "Use a stand-in for Antigravity that changes nothing": "用替身代替 Antigravity，不會改動任何東西",
   "Start task": "開始任務", "Start task (Enter)": "開始任務（Enter）",
   "Antigravity isn't connected, so tasks run with a stand-in that changes nothing. To connect it, set this in harness.toml and restart:": "Antigravity 還沒連接，所以任務會用替身執行，不會改動任何東西。要連接的話，請在 harness.toml 設定下面這項，然後重新啟動：",
@@ -57,7 +58,7 @@ const ZH = {
 
   // the task page
   "Show all": "顯示全部", "Show less": "收起", "Doing it in one step": "一個步驟完成", "{n} runs": "執行 {n} 次",
-  "Finished steps are kept.": "做完的步驟都保留著。", "Resume now": "現在就繼續", "Stay paused": "不要自動繼續",
+  "Finished steps are kept.": "做完的步驟都保留著。", "Resume now": "現在就繼續", "Stay paused": "不要自動繼續", "Resume by itself at {time}": "{time} 自動繼續",
   "Carries on by itself at {time}, if this dashboard is running then. Finished steps are kept.": "只要 harness 那時還開著，{time} 會自動繼續。做完的步驟都保留著。", "Resume": "繼續",
   "One question before the work starts": "開始前想先確認一件事", "{n} questions before the work starts": "開始前想先確認 {n} 件事",
   "Something else": "其他答案", "Suggested": "建議", "Start with these answers": "照這些答案開始", "Go with the suggestions": "照建議做", "Work starts after you answer.": "你回答後就會開始。",
@@ -87,6 +88,7 @@ const ZH = {
 
   // scorecard
   "A practice round gives the team the same tasks in fresh folders and grades them on the outcome. Run one now and then to see whether the lessons help.": "每回合練習會讓團隊在全新的資料夾裡做同一組題目，並依結果評分。偶爾跑一次，就能看出經驗有沒有幫助。",
+  "The latest round stopped early, by hand or because Claude or Antigravity couldn't work. The numbers below leave it out.": "最近一回合提早結束了，可能是手動停止，或是 Claude 或 Antigravity 無法工作。下面的數字不包含這一回合。",
   "Run practice round": "開始練習", "Round running": "練習進行中", "{done} of {n} tasks graded": "已評分 {done} / {n} 題",
   "{n} task per round": "每回合 {n} 題", "{n} tasks per round": "每回合 {n} 題", "Stop this round. Tasks already graded are kept.": "停止這個回合。已經評分的題目會保留。",
   "Results appear here as each task is graded.": "每題評分後，結果會出現在這裡。", "No practice rounds yet.": "還沒有練習紀錄。",

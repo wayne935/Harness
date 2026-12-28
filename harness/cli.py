@@ -49,10 +49,11 @@ async def _run(args, settings: Settings) -> int:
         return 1
     orch = make_orchestrator(settings)
     task_id = store.create_task(args.goal, cwd, {k: v for k, v in (
-        ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else "")) if v})
+        ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else ""),
+        ("auto_resume", args.auto_resume)) if v})
     print(f"Task {task_id} started")
     return await _finish(store, task_id, executor, lambda ex: Harness(settings, store, orch, ex).run_task(
-        args.goal, cwd, task_id=task_id), settings.auto_resume)
+        args.goal, cwd, task_id=task_id))
 
 
 async def _resume(args, settings: Settings) -> int:
@@ -72,10 +73,10 @@ async def _resume(args, settings: Settings) -> int:
         print(e, file=sys.stderr)
         return 1
     return await _finish(store, args.task_id, executor, lambda ex: Harness(settings, store, orch, ex).resume_task(
-        args.task_id, claimed=True), settings.auto_resume)
+        args.task_id, claimed=True))
 
 
-async def _finish(store: Store, task_id: str, executor, go, auto_resume: bool = True) -> int:
+async def _finish(store: Store, task_id: str, executor, go) -> int:
     """Run or resume a task to its end, and print how it went."""
     try:
         async with executor:
@@ -85,7 +86,7 @@ async def _finish(store: Store, task_id: str, executor, go, auto_resume: bool = 
             pause(store, task_id, e)
         print(f"\nTask {task_id}: {store.task(task_id)['status'].upper()}\n\n{store.task(task_id)['result']}", file=sys.stderr)
         at = store.task(task_id)["resume_at"]
-        if at and auto_resume:
+        if at:
             print(f"If the dashboard (harness serve) is running then, it carries on by itself at "
                   f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}.", file=sys.stderr)
         if isinstance(e, Exception):
@@ -299,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--questions", choices=["ask", "assume", "off"], default="off",
                    help="if the goal is unclear: 'ask' waits for your answers (harness answer), 'assume' goes with "
                    "Claude's own suggestions; default: off")
+    r.add_argument("--auto-resume", action="store_true",
+                   help="after a Claude usage limit, carry on by itself if the dashboard (harness serve) is running")
     an = sub.add_parser("answer", help="answer a waiting task's questions and start it")
     an.add_argument("task_id")
     rs = sub.add_parser("resume", help="carry on with a paused task")

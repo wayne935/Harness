@@ -1,6 +1,7 @@
 """Asking the user before a vague task starts, and never getting stuck when nobody answers."""
 
 import asyncio
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -133,3 +134,34 @@ def test_over_http(tmp_path):
         until(lambda: status() == "succeeded")
         assert c.post(f"/api/tasks/{tid}/answer", json={}).status_code == 409
         assert c.post("/api/tasks", json={"goal": "x", "questions": "maybe"}).status_code == 422
+
+
+def test_a_repair_after_a_restart_still_knows_the_decisions(tmp_path):
+    """The first step's row holds the goal as typed, so the answers have to come from the log."""
+    s = Settings(db_path=tmp_path / "h.db", learn=False)
+    store, orch = Store(s.db_path), ScriptedOrchestrator([True] * 9)
+    orch.questions = QS
+    folder = tmp_path / "work"
+    folder.mkdir()
+
+    class Fixer(MockExecutor):
+        stop = True
+
+        async def run(self, prompt, cwd):
+            if "Final checks on the whole result" in prompt:
+                if Fixer.stop:
+                    Fixer.stop = False
+                    raise KeyboardInterrupt
+                (folder / "ok").write_text("x")
+            self.prompts = [*getattr(self, "prompts", []), prompt]
+            return await super().run(prompt, cwd)
+
+    ex = Fixer()
+    py = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+    tid = store.create_task("SPLIT export", str(folder), {
+        "questions": "assume", "verify": py + ' -c "import os,sys; sys.exit(not os.path.exists(\'ok\'))"'})
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(Harness(s, store, orch, ex).run_task("SPLIT export", str(folder), task_id=tid))
+    asyncio.run(Harness(s, store, orch, ex).resume_task(tid))
+    assert store.task(tid)["status"] == "succeeded"
+    assert "Which format? CSV" in ex.prompts[-1] and "Final checks" in ex.prompts[-1]

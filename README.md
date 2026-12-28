@@ -312,12 +312,13 @@ harness doctor            # check Claude, agy-bridge and your config
 
 When a goal leaves something open that would change the result, Claude can ask up to 3 questions first, each with a suggested answer. Clear goals start at once.
 
-- **On the dashboard**, "Ask me first" is on by default. The task waits, marked with a question mark, until you pick answers, write your own, or press **Go with the suggestions**. Turn it off for work you leave running overnight: Claude then uses its own suggestions, and the task shows which ones.
-- **In Claude Desktop**, the questions come with `task_status`, and `answer_questions` answers them. `start_task(ask_first=false)` never waits.
+- **On the dashboard**, the task waits, marked with a question mark, until you pick answers, write your own, or press **Go with the suggestions**. For work you leave running, tick **Don't wait for me** when you start it: Claude then uses its own suggestions, and the task shows which ones. The same tick lets the task carry on after a [usage limit](#verify-pause-and-resume).
+- **In Claude Desktop**, the questions come with `task_status`, and `answer_questions` answers them. `start_task(unattended=true)` is the same as "Don't wait for me".
 - **On the command line** it is off unless you ask for it:
 
 ```powershell
-harness run "Export the orders" --cwd C:\work\app --questions ask      # or: assume
+harness run "Export the orders" --cwd C:\work\app --questions ask                  # wait for answers
+harness run "Export the orders" --cwd C:\work\app --questions assume --auto-resume  # leave it running
 harness answer <task_id>                                               # Enter takes the suggested answer
 ```
 
@@ -334,7 +335,7 @@ harness resume <task_id> --force                        # ...still marked runnin
 
 - **Verify command:** the harness runs it in the working folder after each step and shows Claude the result. It must exit 0 at the end for the task to pass, whatever Claude thinks. When it fails, the output goes straight back to Antigravity. It is a shell command on your computer, so it only ever comes from you: the command line or the dashboard form. Claude Desktop can't set one, and the harness never runs a command an agent suggested.
 - **Pause:** if Claude can't be reached (for example, a usage limit), if Antigravity errors twice in a row, or if you press Ctrl+C, the task becomes `paused` instead of failed. Short-lived Claude errors are retried first.
-- **After a usage limit:** Claude's message says when the limit resets. If `harness serve` is running then, the task carries on by itself a couple of minutes later, including one started with `harness run`. The dashboard shows the time, with **Stay paused** if you'd rather keep the fresh allowance for something else. Set `auto_resume = false` to turn this off. The computer has to be awake; after sleep it carries on when it wakes. Antigravity limits and practice rounds don't resume by themselves.
+- **After a usage limit:** Claude's message says when the limit resets. A task started with **Don't wait for me** (or `--auto-resume`) carries on by itself a couple of minutes later, as long as `harness serve` is running and the computer is awake; after sleep it carries on when it wakes. This is off otherwise, because it uses up your new allowance. A paused task shows the time, and one click turns it on or off for that task. Antigravity limits and practice rounds don't resume by themselves; a practice round that hits a limit stops and isn't compared with full rounds.
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
 - **What Claude sees:** diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
 
@@ -358,7 +359,7 @@ A bigger test for the team, with hidden acceptance tests and a control group, is
 
 `harness serve` opens a local page, laid out like a chat app: your tasks on the left, the one you picked in the middle, its overview on the right.
 
-- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command, "Ask me first" and mock executor are buttons under the text.
+- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command, "Don't wait for me" and mock executor are buttons under the text.
 - **A task** reads top to bottom: your request, Claude's plan, one box per step, the result, and what the team learned. The dot on each line says who did it (orange Claude, blue Antigravity, hollow the harness); click a line for the full prompt, output, diff or feedback. Finished steps fold away, and failed ones stay open. While it runs, the last line says who has the work now and for how long.
 - **The overview** lists the plan, including steps that haven't started, the files changed, and the folder, verify command and id. Click a step to jump to it.
 - **Lessons:** the playbook, with how often each lesson was used, how many of those tasks succeeded, how often reflections confirmed it, and its history linked back to tasks. Retire or restore lessons and automatic checks by hand.
@@ -420,7 +421,6 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `max_subtasks` | `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
 | `max_replans` | `HARNESS_MAX_REPLANS` | `2` | New plans per split goal after a failure, and repair rounds at the end |
 | `claude_retries` | `HARNESS_CLAUDE_RETRIES` | `2` | Retries of a failed Claude call before the task is paused |
-| `auto_resume` | `HARNESS_AUTO_RESUME` | `true` | The dashboard carries on by itself once a Claude usage limit is over |
 | `check_sources` | `HARNESS_CHECK_SOURCES` | `true` | Open the pages a research answer cites and check that they say so |
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
@@ -456,5 +456,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 ```bash
 pytest
 ```
+
+On a pull request, GitHub Actions runs them on Windows (`.github/workflows/tests.yml`).
 
 Tests use a scripted fake orchestrator and a fake agy-bridge MCP server, and a fake `claude` CLI, so they cost nothing and need no login or API key.

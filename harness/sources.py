@@ -24,6 +24,7 @@ import re
 import secrets
 import socket
 import ssl
+import threading
 import time
 import unicodedata
 import zlib
@@ -161,10 +162,15 @@ def _get(url: str, deadline: float) -> tuple[int, dict, bytes]:
     except UnicodeError:
         host = host.encode("idna").decode()
     conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
-    conn.sock = _connect(host, port)
+    sock = conn.sock = _connect(host, port)
+    # The time limits above are per read. This ends the whole visit, also if a site sends a byte now and then.
+    end = threading.Timer(max(0.1, deadline - time.monotonic()), lambda: _hang_up(sock))
+    end.daemon = True
+    end.start()
     try:
         if secure:
-            conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=host)
+            sock.settimeout(TIMEOUT)
+            sock = conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
         path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=~-._") + ("?" + quote(parts.query, safe="/%:@!$&'()*+,;=~-._?") if parts.query else "")
         conn.request("GET", path, headers={
             "User-Agent": "Mozilla/5.0 (compatible; source-check)", "Accept": "text/html,text/plain;q=0.9,*/*;q=0.5",
@@ -177,7 +183,15 @@ def _get(url: str, deadline: float) -> tuple[int, dict, bytes]:
                 raise TimeoutError
         return r.status, {k.lower(): v for k, v in r.getheaders()}, body
     finally:
+        end.cancel()
         conn.close()
+
+
+def _hang_up(sock) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
 
 
 def fetch(url: str) -> Page:
@@ -215,7 +229,7 @@ def fetch(url: str) -> Page:
         if e.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)) and _online():
             return Page(url, "broken", "there is no website with this name")
         return Page(url, "unreadable", "the website's name couldn't be looked up")
-    except (TimeoutError, ssl.SSLError, OSError, http.client.HTTPException, zlib.error, EOFError, ValueError) as e:
+    except Exception as e:  # whatever a page does to the parser, it must not take the task down with it
         why = "took too long" if isinstance(e, TimeoutError) else type(e).__name__
         return Page(url, "unreadable", f"the page couldn't be opened ({why})")
 

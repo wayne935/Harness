@@ -171,5 +171,5 @@ def test_questions_are_answered_through_mcp(dashboard):
     assert call(mcp, "answer_questions", task_id=tid, answers=["B"])["task_id"] == tid
     assert "questions" not in wait_status(mcp, tid, "succeeded", "failed")
 
-    tid = call(mcp, "start_task", goal="something vague", mock=True, ask_first=False)["task_id"]
+    tid = call(mcp, "start_task", goal="something vague", mock=True, unattended=True)["task_id"]
     wait_status(mcp, tid, "succeeded", "failed")

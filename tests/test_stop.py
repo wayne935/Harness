@@ -101,7 +101,7 @@ def test_stop_a_practice_round(client):
     assert r.status_code == 409 and "practice round" in r.json()["detail"]
     assert client.post("/api/practice/stop", **LOCAL).status_code == 200
     card = client.get("/api/scorecard").json()
-    assert card["running"] is False and card["rounds"][0]["status"] == "finished"
+    assert card["running"] is False and card["rounds"][0]["status"] == "stopped"
     assert client.get(f"/api/tasks/{task['id']}").json()["task"]["status"] == "paused"
     assert client.post("/api/practice/stop", **LOCAL).status_code == 409
 

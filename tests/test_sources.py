@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -37,6 +38,16 @@ class Site(BaseHTTPRequestHandler):
             code, body, extra = 302, b"", {"Location": "http://inside.test/wal"}
         elif self.path == "/loop":
             code, body, extra = 302, b"", {"Location": "/loop"}
+        elif self.path == "/drip":  # one header line after another, each soon enough
+            self.wfile.write(b"HTTP/1.0 200 OK\r\n")
+            try:
+                for i in range(80):
+                    self.wfile.write(f"X-{i}: y\r\n".encode())
+                    self.wfile.flush()
+                    time.sleep(.1)
+            except OSError:
+                pass
+            return
         elif self.path == "/pdf":
             code, body, kind = 200, b"%PDF-1.7", "application/pdf"
         elif self.path == "/big5":
@@ -104,6 +115,20 @@ def test_reads_pages(web):
 def test_what_cannot_be_read(web, url, state, note):
     p = fetch(url)
     assert p.state == state and note in p.note and not p.text
+
+
+def test_a_site_that_drips_is_cut_off(web, monkeypatch):
+    monkeypatch.setattr(sources, "DEADLINE", 1)
+    began = time.monotonic()
+    p = fetch("http://site.test/drip")
+    assert p.state == "unreadable" and time.monotonic() - began < 5
+
+
+def test_a_page_the_parser_chokes_on(web, monkeypatch):
+    def broken(html):
+        raise AssertionError("we should not get here!")  # html.parser does this for some malformed pages
+    monkeypatch.setattr(sources, "_readable", broken)
+    assert fetch("http://site.test/wal").state == "unreadable"
 
 
 def test_offline_is_not_the_sources_fault(monkeypatch):

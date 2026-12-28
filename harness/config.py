@@ -61,7 +61,6 @@ class Settings:
 
     # When Claude itself errors: retry a little, then pause the task so it can be resumed
     claude_retries: int = 2
-    auto_resume: bool = True    # the dashboard carries on by itself once a Claude usage limit is over
     retry_delay: float = 5      # seconds before the first retry; four times longer each time after
     check_sources: bool = True  # open the pages a research answer cites and check they say so
     verify_timeout: int = 600   # seconds one run of a task's verify command may take
@@ -96,7 +95,6 @@ class Settings:
         ("max_replans", "HARNESS_MAX_REPLANS", "max_replans", int),
         ("claude_retries", "HARNESS_CLAUDE_RETRIES", "claude_retries", int),
         ("check_sources", "HARNESS_CHECK_SOURCES", "check_sources", _bool),
-        ("auto_resume", "HARNESS_AUTO_RESUME", "auto_resume", _bool),
         ("verify_timeout", "HARNESS_VERIFY_TIMEOUT", "verify_timeout", int),
         ("learn", "HARNESS_LEARN", "learn", _bool),
         ("recall_limit", "HARNESS_RECALL_LIMIT", "recall_limit", int),

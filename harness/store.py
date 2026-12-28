@@ -211,6 +211,11 @@ class Store:
         self.conn.commit()
         return cur.rowcount == 1
 
+    def set_option(self, task_id: str, name: str, value) -> None:
+        options = {**self.task(task_id)["options"], name: value}
+        self.conn.execute("UPDATE tasks SET options = ? WHERE id = ?", (json.dumps(options, ensure_ascii=False), task_id))
+        self.conn.commit()
+
     def set_resume_at(self, task_id: str, at: float | None) -> None:
         self.conn.execute("UPDATE tasks SET resume_at = ? WHERE id = ? AND status = 'paused'", (at, task_id))
         self.conn.commit()
@@ -414,9 +419,10 @@ class Store:
         self.conn.commit()
         return rid
 
-    def finish_round(self, round_id: str) -> None:
-        self.conn.execute("UPDATE practice_rounds SET status = 'finished', finished_at = ? WHERE id = ?",
-                          (time.time(), round_id))
+    def finish_round(self, round_id: str, status: str = "finished") -> None:
+        """`stopped`: it ended early, so its numbers can't be compared with a full round."""
+        self.conn.execute("UPDATE practice_rounds SET status = ?, finished_at = ? WHERE id = ?",
+                          (status, time.time(), round_id))
         self.conn.commit()
 
     def add_result(self, round_id: str, practice_id: str, category: str, task_id: str | None, passed: bool,

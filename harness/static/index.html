@@ -68,7 +68,7 @@
           <div class="tools">
             <button type="button" class="pill" id="b-cwd" data-t="title" aria-expanded="false" title="The folder the team works in"><svg class="i"><use href="#i-folder"/></svg><span>Folder</span></button>
             <button type="button" class="pill" id="b-verify" data-t="title" aria-expanded="false" title="A command that must exit 0 for the task to pass"><svg class="i"><use href="#i-check"/></svg><span>Verify</span></button>
-            <label class="pill toggle" data-t="title" title="If something important is unclear, Claude asks up to 3 questions before it starts. When off, it goes with its own suggestions."><input type="checkbox" id="ask" checked><span data-t="text">Ask me first</span></label>
+            <label class="pill toggle" data-t="title" title="For work you leave running. Claude goes with its own suggestions instead of asking you when something is unclear, and after a Claude usage limit it carries on by itself, which uses the new allowance."><input type="checkbox" id="unattended"><span data-t="text">Don't wait for me</span></label>
             <label class="pill toggle" data-t="title" title="Use a stand-in for Antigravity that changes nothing"><input type="checkbox" id="mock"><span data-t="text">Mock executor</span></label>
             <span class="model" id="model"></span>
             <button class="send" id="go" data-t="aria-label title" aria-label="Start task" title="Start task (Enter)" disabled><svg class="i"><use href="#i-up"/></svg></button>

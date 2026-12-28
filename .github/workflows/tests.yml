@@ -1,0 +1,35 @@
+name: Tests
+
+# Runs where the harness is really used: Windows. Only when code or tests change.
+on:
+  pull_request:
+    paths: ["harness/**", "tests/**", "benchmarks/**", "pyproject.toml", ".github/workflows/tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q --durations=5
+      - name: The commands a new user types first
+        run: |
+          harness --help
+          harness list
+          harness checks list

@@ -126,7 +126,9 @@ class Harness:
         goal, cwd = task["goal"], task["cwd"]
         self._goal, self._verify = goal, (task["options"].get("verify") or "") if cwd else ""
         self._questions = task["options"].get("questions") or "off"
-        self._decisions = ""
+        # also for a task resumed after its first step finished, for example in the middle of a repair
+        given = next((e["payload"] for e in self.store.events(task_id) if e["phase"] == "answers"), None)
+        self._decisions = _decisions(given) if given else ""
         try:
             task_before = await self._baseline(task_id, "", cwd)
             root = next((n for n in self.store.nodes(task_id) if n["parent_id"] is None), None)
@@ -182,7 +184,7 @@ class Harness:
             self.store.log(task_id, None, "harness", "repair", {"round": used, "problem": problem})
             fix = Proposal(
                 approach="Fix what the final checks on the whole task found.", kind="atomic", subgoals=[],
-                instructions=f"The work for this goal is already in the working folder:\n{res.goal}\n\n"
+                instructions=f"The work for this goal is already in the working folder:\n{self._with_decisions(res.goal)}\n\n"
                              f"Final checks on the whole result found problems:\n{problem}\n\n"
                              "Fix the cause in the existing work. Keep what already works, and don't weaken or "
                              "delete tests to make them pass.",
@@ -316,13 +318,16 @@ class Harness:
             self.store.log(task_id, node, "harness", "answers", answers)
         else:
             answers = given["payload"]
-        self._decisions = "Decisions for this task:\n" + "\n".join(f"- {a['question']} {a['answer']}" for a in answers["answers"])
+        self._decisions = _decisions(answers)
         goal = f"{goal}\n\n{self._decisions}"
         planned_after = given is not None and any(e["phase"] == "propose" and e["id"] > given["id"] for e in past)
         if answers["changed"] and not planned_after:  # the plan was made for the suggested answers
             proposal = await self._propose(task_id, node, goal, context, 0, cwd)
             self.store.log(task_id, node, "orchestrator", "propose", proposal.model_dump())
         return goal, proposal
+
+    def _with_decisions(self, goal: str) -> str:
+        return goal if not self._decisions or self._decisions in goal else f"{goal}\n\n{self._decisions}"
 
     def _events(self, task_id, node) -> list[dict]:
         return [e for e in self.store.events(task_id) if e["node_id"] == node]
@@ -553,6 +558,15 @@ def _after_error(error: str, feedback: str) -> str:
             "there first, then finish the job." + (f"\n\nEarlier feedback:\n{earlier}" if earlier else ""))
 
 
+def _decisions(answers: dict) -> str:
+    return "Decisions for this task:\n" + "\n".join(f"- {a['question']} {a['answer']}" for a in answers["answers"])
+
+
+def team_unavailable(error: Exception) -> bool:
+    """Claude or Antigravity can't work now (a usage limit, a login), so the next task would end the same way."""
+    return isinstance(error, ExecutorUnavailable) or bool(_NO_RETRY.search(str(error)))
+
+
 def answer(questions: list[dict], given: list[str] | None) -> dict:
     """The `answers` event: one answer per question, the suggested one where none was given."""
     given = [(g or "").strip()[:2000] for g in given or []] + [""] * len(questions)
@@ -616,8 +630,10 @@ def pause(store: Store, task_id: str, error: BaseException) -> None:
     else:
         why = f"{type(error).__name__}: {error}"
     # a practice task belongs to a round that has moved on; carrying on later would do nothing for its score
-    practice = store.task(task_id)["goal"].startswith("[practice: ")
-    at = None if practice or not isinstance(error, Exception) else limits.resume_at(str(error), time.time())
-    store.log(task_id, None, "harness", "paused", {"error": why})
+    task = store.task(task_id)
+    at = None if task["goal"].startswith("[practice: ") or not isinstance(error, Exception) \
+        else limits.resume_at(str(error), time.time())
+    store.log(task_id, None, "harness", "paused", {"error": why, "limit_over_at": at})
     store.finish_task(task_id, "paused", f"Paused: {why}\n\nFinished steps are kept. Carry on with: harness resume {task_id}")
-    store.set_resume_at(task_id, at)
+    if task["options"].get("auto_resume"):  # using up fresh allowance is for the user to decide
+        store.set_resume_at(task_id, at)
