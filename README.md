@@ -164,16 +164,20 @@ harness serve
 
 Then go to http://127.0.0.1:8765 in your browser. Leave that window open (Ctrl+C stops it).
 
-In a second window (`cd $HOME\Harness`, then `.\.venv\Scripts\Activate.ps1`), try a task. Start with the executor faked, so only Claude runs:
+**First, without Antigravity.** Tick **Mock executor**, type "Outline a plan for a CLI that counts words in a file" and press Enter. Only Claude works; nothing on your computer changes.
 
-```powershell
-harness run "Outline a plan for a CLI that counts words in a file" --mock
-```
-
-Then a real run with Antigravity, inside a folder it may change:
+**Then for real**, in a folder it may change. Make one in a second PowerShell window:
 
 ```powershell
 mkdir $HOME\scratch\demo -Force
+```
+
+Back in the browser, choose that folder with **Folder**, type "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" and press Enter. You can watch who has the work, answer Claude if it asks something, and stop at any time.
+
+The same from the command line (`cd $HOME\Harness`, then `.\.venv\Scripts\Activate.ps1`):
+
+```powershell
+harness run "Outline a plan for a CLI that counts words in a file" --mock
 harness run "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" --cwd $HOME\scratch\demo
 ```
 

@@ -122,3 +122,14 @@ def test_schemas_survive_the_windows_command_line():
     for schema in (o.Proposal, o.Check, o.SourcedCheck, o.Composition, o.Replan, o.Reflection, o.Grade):
         text = json.dumps(schema.model_json_schema(), separators=(",", ":"))
         assert not set(text) & set("&|<>^%!\n") and text.isascii() and len(text) < 6000, schema.__name__
+
+
+def test_a_missing_sign_in_says_what_to_do(tmp_path):
+    from harness.loop import pause
+    from harness.store import Store
+    store = Store(tmp_path / "h.db")
+    for error, starts in ((RuntimeError("Claude Code returned an error: Not logged in · Please run /login"), "Claude isn't signed in. Run"),
+                          (RuntimeError("Claude Code did not answer within 9s"), "Claude Code did not"), (KeyError("x"), "KeyError")):
+        tid = store.create_task("x", None)
+        pause(store, tid, error)
+        assert store.events(tid)[-1]["payload"]["error"].startswith(starts)

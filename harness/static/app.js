@@ -665,7 +665,7 @@ function drawPanel({ task, nodes, events }) {
       panel.append(w);
     }
   };
-  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : T("Claude is still planning.")));
+  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : task.status === "paused" ? T("No plan yet.") : T("Claude is still planning.")));
   else if (root.kind === "split") draw(root);
   else {
     const b = el("button", "todo-item", statusIcon(root.status === "running" && task.status !== "running" ? "paused" : root.status), el("span", "", T("Doing it in one step")));
@@ -871,6 +871,7 @@ for (const id of ["cwd", "verify"]) {
   $("#" + id).oninput = fields;
   $("#" + id).onkeydown = (e) => { if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") { e.preventDefault(); openField(id, false); goal.focus(); } };
 }
+$("#unattended").onchange = () => { $("#away-note").hidden = !$("#unattended").checked; };
 $("#newtask").onsubmit = async (ev) => {
   ev.preventDefault();
   const err = $("#formerr"), cwd = $("#cwd").value.trim(), verify = $("#verify").value.trim();
@@ -881,7 +882,7 @@ $("#newtask").onsubmit = async (ev) => {
   try {
     const { task_id } = await api("/api/tasks", { goal: goal.value.trim(), cwd: cwd || null, verify, mock: $("#mock").checked, questions: away ? "assume" : "ask", auto_resume: away });
     goal.value = ""; grow();
-    $("#unattended").checked = false;  // chosen anew for each task, because it can use up allowance
+    $("#unattended").checked = false; $("#away-note").hidden = true;  // chosen anew for each task, because it can use up allowance
     openField("cwd", false); openField("verify", false);
     location.hash = "task=" + task_id;
   } catch (e) {

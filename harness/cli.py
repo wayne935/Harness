@@ -143,7 +143,10 @@ def _show(args, settings: Settings) -> int:
 
 
 def _list(args, settings: Settings) -> int:
-    for t in Store(settings.db_path).tasks():
+    tasks = Store(settings.db_path).tasks()
+    if not tasks:
+        print("No tasks yet. Start one on the dashboard (harness serve) or with: harness run \"...\"")
+    for t in tasks:
         print(f"{t['id']}  {t['status']:<9}  {t['goal'][:80]}")
     return 0
 

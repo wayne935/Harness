@@ -50,8 +50,11 @@ from .store import Store
 MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
 
 # Claude errors where trying again in a few seconds can't help
-_NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|declined",
+_NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|oauth|/login|declined",
                        re.IGNORECASE)
+
+
+_SIGN_IN = re.compile(r"not logged in|invalid api key|authentication|oauth|please run /login", re.IGNORECASE)
 
 
 class ExecutorUnavailable(RuntimeError):
@@ -627,6 +630,10 @@ def pause(store: Store, task_id: str, error: BaseException) -> None:
         why = "stopped by hand or by the dashboard closing"
     elif isinstance(error, Orphaned):
         why = "the window or computer running it was closed"
+    elif _SIGN_IN.search(str(error)):
+        why = f"Claude isn't signed in. Run `claude` in a terminal, sign in with /login, then resume. ({error})"
+    elif type(error) is RuntimeError:  # our own errors, already written for a person
+        why = str(error)
     else:
         why = f"{type(error).__name__}: {error}"
     # a practice task belongs to a round that has moved on; carrying on later would do nothing for its score

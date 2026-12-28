@@ -277,10 +277,11 @@ button.todo-item:hover { background: var(--hover); }
   .greeting { font-size: 25px; gap: 9px; }
   .pair { width: 28px; height: 28px; }
   .model { display: none; }
+  .tools { flex-wrap: wrap; }
   .send { margin-left: auto; }
   .pill { padding: 0 9px; }
   .pill .i { display: none; }
-  .pill span { max-width: 80px; }
+  .pill span { max-width: 130px; }
   .stats { grid-template-columns: 1fr 1fr; }
   .charts { grid-template-columns: 1fr; }
   .panel { width: min(320px, 88vw); }
