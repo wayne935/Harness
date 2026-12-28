@@ -34,7 +34,7 @@ def resume_at(error: str, now: float) -> float | None:
     if m["zone"]:
         try:
             here = datetime.fromtimestamp(now, ZoneInfo(m["zone"]))
-        except (KeyError, ValueError, OSError):  # Windows has no time zone list of its own
+        except (KeyError, ValueError, OSError):  # unknown zone: take it as local
             pass
     hour = int(m["hour"]) % 12 + (12 if m["half"].lower() == "pm" else 0)
     at = here.replace(hour=hour, minute=int(m["minute"] or 0), second=0, microsecond=0)

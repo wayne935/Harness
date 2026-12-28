@@ -12,7 +12,7 @@ import harness.server as srv
 from harness.config import Settings
 from harness.executor import MockExecutor
 from harness.orchestrator import Check, ClaudeCodeOrchestrator
-from harness.store import Store
+from harness.store import Store, process_alive
 from test_loop import ScriptedOrchestrator
 
 LOCAL = {"json": {}}
@@ -106,7 +106,6 @@ def test_stop_a_practice_round(client):
     assert client.post("/api/practice/stop", **LOCAL).status_code == 409
 
 
-@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX process check")
 @pytest.mark.parametrize("how", ["stopped", "timed out"])
 def test_claude_and_its_children_end_with_the_task(tmp_path, how):
     """`claude` may be a launcher script; the process it starts must not be left behind."""
@@ -128,10 +127,10 @@ def test_claude_and_its_children_end_with_the_task(tmp_path, how):
     pid = int(pidfile.read_text())
 
     def gone():
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not process_alive(pid):
             return True
+        if os.name == "nt":
+            return False
         try:  # killed but not reaped yet counts as gone
             return open(f"/proc/{pid}/stat").read().split(") ")[1][0] == "Z"
         except OSError:
