@@ -32,6 +32,10 @@ from .orchestrator import Orchestrator, make_orchestrator
 from .store import Store
 
 STATIC = Path(__file__).with_name("static")
+# Types are spelled out because on Windows Python takes them from the registry, which can say
+# text/plain for these, and browsers refuse a stylesheet served as that.
+ASSETS = {"style.css": "text/css", "app.js": "text/javascript"}
+NO_CACHE = {"Cache-Control": "no-cache"}  # revalidate, so an updated harness never shows an old page
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "testserver"}
 
 
@@ -88,7 +92,13 @@ def create_app(
 
     @app.get("/")
     async def index():
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers=NO_CACHE)
+
+    @app.get("/static/{name}")
+    async def asset(name: str):
+        if name not in ASSETS:
+            raise HTTPException(404, "No such file")
+        return FileResponse(STATIC / name, media_type=ASSETS[name], headers=NO_CACHE)
 
     @app.get("/api/config")
     async def config():

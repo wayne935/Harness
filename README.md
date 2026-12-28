@@ -326,12 +326,14 @@ A bigger test for the team, with hidden acceptance tests and a control group, is
 
 ![Dashboard](docs/dashboard.png)
 
-`harness serve` opens a local page that shows, for each task:
+`harness serve` opens a local page, laid out like a chat app: your tasks on the left, the one you picked in the middle, its overview on the right.
 
-- **The goal tree:** every Propose → Probe → Compose node, whether Claude split it or ran it atomically, how many Antigravity runs it took, and whether it passed.
-- **The timeline:** every step in order, colour-coded by who did it (Claude, Antigravity, or the harness), with the full prompts, outputs and check feedback behind "details". Click a goal in the tree to see only its steps.
-- **A form to start a new task**, with an option to fake the executor.
-- **The Lessons page:** the playbook, with how often each lesson was used, its success rate, how often reflections reinforced it, and its full history (added, used, revised, retired) linked back to tasks. Retire or restore lessons by hand.
+- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command and mock executor are buttons under the text.
+- **A task** reads top to bottom: your request, Claude's plan, one box per step, the result, and what the team learned. The dot on each line says who did it (orange Claude, blue Antigravity, hollow the harness); click a line for the full prompt, output, diff or feedback. Finished steps fold away, and failed ones stay open. While it runs, the last line says who has the work now and for how long.
+- **The overview** lists the plan, including steps that haven't started, the files changed, and the folder, verify command and id. Click a step to jump to it.
+- **Lessons:** the playbook, with how often each lesson was used, how many of those tasks succeeded, how often reflections confirmed it, and its history linked back to tasks. Retire or restore lessons and automatic checks by hand.
+
+Ctrl+B hides the sidebar. Light or dark follows your system.
 
 ![Lessons](docs/lessons.png)
 
@@ -409,7 +411,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/server.py` | Dashboard API (FastAPI) |
 | `harness/mcp_server.py` | MCP server for Claude Desktop, a thin client over the dashboard API |
 | `claude-desktop/` | Desktop config example and the `harness` Skill |
-| `harness/static/index.html` | Dashboard page (plain HTML/JS, no build step) |
+| `harness/static/` | Dashboard page: `index.html`, `style.css`, `app.js` (no build step) |
 | `harness/config.py` | Settings from `harness.toml` and environment variables |
 | `harness/cli.py` | `harness run / resume / list / show / lessons / checks / practice / serve / doctor / mcp` |
 
