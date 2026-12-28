@@ -68,6 +68,8 @@ class HarnessAPI:
         self.autostart = autostart
         self.timeout = timeout
         self._started: subprocess.Popen | None = None
+        # never through a proxy: the dashboard is on this computer, and a system proxy can't reach it
+        self._open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
     # --- transport ---------------------------------------------------------
     def _request(self, method: str, path: str, body: dict | None = None, query: dict | None = None):
@@ -78,7 +80,7 @@ class HarnessAPI:
         # The dashboard only accepts JSON writes addressed to localhost; urllib sends Host for us.
         req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self._open(req, timeout=self.timeout) as r:
                 return json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
             try:

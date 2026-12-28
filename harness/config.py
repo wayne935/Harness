@@ -34,6 +34,11 @@ def split_command(cmd: str | list[str]) -> list[str]:
     return shlex.split(cmd)
 
 
+def clean_path(path: str) -> str:
+    """An absolute path from what someone typed. Explorer's "Copy as path" puts quotes around it."""
+    return os.path.abspath(os.path.expanduser(path.strip().strip("\"'").strip()))
+
+
 def _bool(v) -> bool:
     return v if isinstance(v, bool) else str(v).strip().lower() not in ("0", "false", "no", "off", "")
 
@@ -105,7 +110,7 @@ class Settings:
         path = Path(os.environ.get("HARNESS_CONFIG", "harness.toml"))
         data = {}
         if path.is_file():
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            data = tomllib.loads(path.read_text(encoding="utf-8-sig"))  # Notepad and PowerShell may add a BOM
             s.config_file = path.resolve()
         for attr, env, key, conv in cls._FIELDS:
             if key in data:

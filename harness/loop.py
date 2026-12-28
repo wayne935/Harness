@@ -57,6 +57,10 @@ class ExecutorUnavailable(RuntimeError):
     """Antigravity keeps erroring; pausing beats burning through the rest of the plan."""
 
 
+class Orphaned(RuntimeError):
+    """The window or computer running the task was closed."""
+
+
 class CannotResume(ValueError):
     """The task can't be resumed. The message says why."""
 
@@ -491,8 +495,15 @@ def _after_error(error: str, feedback: str) -> str:
             "there first, then finish the job." + (f"\n\nEarlier feedback:\n{earlier}" if earlier else ""))
 
 
+def pause_orphans(store: Store) -> None:
+    """Pause tasks whose process died without a chance to do it, so they can be resumed."""
+    for tid in store.orphans():
+        pause(store, tid, Orphaned())
+
+
 def claim(store: Store, task_id: str, force: bool = False) -> dict:
     """Take a paused task for resuming. Raises CannotResume with a readable reason."""
+    pause_orphans(store)
     task = store.task(task_id)
     if not task:
         raise CannotResume(f"No task {task_id}")
@@ -507,7 +518,11 @@ def claim(store: Store, task_id: str, force: bool = False) -> dict:
 
 
 def pause(store: Store, task_id: str, error: BaseException) -> None:
-    why = "stopped by hand or by the dashboard closing" if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt)) \
-        else f"{type(error).__name__}: {error}"
+    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt)):
+        why = "stopped by hand or by the dashboard closing"
+    elif isinstance(error, Orphaned):
+        why = "the window or computer running it was closed"
+    else:
+        why = f"{type(error).__name__}: {error}"
     store.log(task_id, None, "harness", "paused", {"error": why})
     store.finish_task(task_id, "paused", f"Paused: {why}\n\nFinished steps are kept. Carry on with: harness resume {task_id}")

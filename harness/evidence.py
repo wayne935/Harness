@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import fnmatch
+import locale
 import os
 import shlex
 import signal
@@ -107,13 +108,26 @@ def collect(root: str | Path, before: Snapshot, after: Snapshot, texts: dict[str
     return {"added": added, "modified": modified, "deleted": deleted, "text": "\n".join(lines)}
 
 
+def decode(raw: bytes) -> str:
+    """Output of a program: UTF-8, or else the system code page (cmd.exe's own messages on Windows)."""
+    for enc in ("utf-8", locale.getencoding()):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    return raw.decode("utf-8", "replace")
+
+
 async def run_command(command: str, cwd: str | Path, timeout: float) -> tuple[int | None, str]:
     """Run a shell command. Returns (exit code, output); the code is None if it timed out.
 
     `{python}` in the command stands for the harness's own interpreter."""
     py = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
+    # On Windows a Python program writing to a pipe uses the system code page, so printing a character
+    # outside it (a check mark, say) would crash the program and look like a failed check.
+    env = {"PYTHONIOENCODING": "utf-8", **os.environ}
     proc = await asyncio.create_subprocess_shell(
-        command.replace("{python}", py), cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+        command.replace("{python}", py), cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **NEW_GROUP,
     )
     try:
@@ -124,7 +138,7 @@ async def run_command(command: str, cwd: str | Path, timeout: float) -> tuple[in
     except BaseException:
         await kill_tree(proc)
         raise
-    return proc.returncode, out.decode("utf-8", "replace")
+    return proc.returncode, decode(out)
 
 
 async def kill_tree(proc) -> None:

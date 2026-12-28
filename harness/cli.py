@@ -21,7 +21,7 @@ import asyncio
 import os
 import sys
 
-from .config import Settings
+from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import CannotResume, Harness, claim, pause
 from .orchestrator import make_orchestrator
@@ -37,7 +37,10 @@ async def _run(args, settings: Settings) -> int:
             args.goal = f.read().strip()
     store = Store(settings.db_path)
     executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
-    cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else None
+    cwd = clean_path(args.cwd) if args.cwd else None
+    if cwd and not os.path.isdir(cwd):
+        print(f"Working directory does not exist: {cwd}", file=sys.stderr)
+        return 1
     if args.verify and not cwd:
         print("--verify needs --cwd: the folder to run the command in", file=sys.stderr)
         return 1
@@ -203,7 +206,7 @@ async def _doctor(args, settings: Settings) -> int:
         exe = shutil.which(settings.claude_command[0])
         line(bool(exe), "Claude Code CLI found", exe or "install Claude Code, then run `claude` once and log in with your Claude account")
         if exe:
-            v = subprocess.run([exe, "--version"], capture_output=True, text=True)
+            v = subprocess.run([exe, "--version"], capture_output=True, encoding="utf-8", errors="replace")
             line(v.returncode == 0, "Claude Code version", (v.stdout or v.stderr).strip())
             if os.environ.get("ANTHROPIC_API_KEY"):
                 line(None, "ANTHROPIC_API_KEY is set",

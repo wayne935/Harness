@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -25,9 +26,9 @@ from pydantic import BaseModel, Field
 
 from . import checks as checklib
 from . import learning, practice
-from .config import Settings
+from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
-from .loop import CannotResume, Harness, claim, pause
+from .loop import CannotResume, Harness, claim, pause, pause_orphans
 from .orchestrator import Orchestrator, make_orchestrator
 from .store import Store
 
@@ -114,6 +115,7 @@ def create_app(
 
     @app.get("/api/tasks")
     async def list_tasks(limit: int = 50):
+        pause_orphans(store)
         return store.tasks(limit)
 
     @app.get("/api/tasks/{task_id}")
@@ -239,7 +241,10 @@ def create_app(
             raise HTTPException(
                 400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached. Tick 'mock executor' or set it and restart."
             )
-        cwd = os.path.abspath(os.path.expanduser(body.cwd)) if body.cwd else None
+        goal = body.goal.strip()
+        if not goal:
+            raise HTTPException(400, "The task is empty")
+        cwd = clean_path(body.cwd) if body.cwd and body.cwd.strip() else None
         if cwd and not os.path.isdir(cwd):
             raise HTTPException(400, f"Working directory does not exist: {cwd}")
 
@@ -247,8 +252,8 @@ def create_app(
         if verify and not cwd:
             raise HTTPException(400, "A verify command needs a working folder to run in")
 
-        task_id = store.create_task(body.goal, cwd, {k: v for k, v in (("verify", verify), ("mock", body.mock)) if v})
-        launch(task_id, body.mock, lambda h: h.run_task(body.goal, cwd, task_id=task_id))
+        task_id = store.create_task(goal, cwd, {k: v for k, v in (("verify", verify), ("mock", body.mock)) if v})
+        launch(task_id, body.mock, lambda h: h.run_task(goal, cwd, task_id=task_id))
         return {"task_id": task_id}
 
     @app.post("/api/tasks/{task_id}/resume", status_code=202)
@@ -340,6 +345,12 @@ def _guard_local(request: Request) -> None:
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     import uvicorn
 
+    # Look before starting: uvicorn would only print a raw socket error.
+    with socket.socket() as s:
+        s.settimeout(1)
+        if s.connect_ex((host, port)) == 0:
+            raise SystemExit(f"Something is already running on http://{host}:{port}, probably another harness dashboard. "
+                             f"Open that address, or choose another port: harness serve --port {port + 1}")
     print(f"Harness dashboard on http://{host}:{port}  (Ctrl+C to stop)")
     server = uvicorn.Server(uvicorn.Config(create_app(), host=host, port=port, log_level="warning"))
     # Run on asyncio's default loop. On Windows that is the Proactor loop, which can start

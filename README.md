@@ -312,7 +312,7 @@ harness doctor            # check Claude, agy-bridge and your config
 harness run "Add CSV export to the app" --cwd C:\work\app --verify "python -m pytest -q"
 harness run --goal-file spec.md --cwd C:\work\app      # a long goal from a file
 harness resume <task_id>                                # carry on with a paused task
-harness resume <task_id> --force                        # ...left "running" by a closed window or a crash
+harness resume <task_id> --force                        # ...still marked running although nothing runs it
 ```
 
 - **Verify command:** the harness runs it in the working folder after each step and shows Claude the result. It must exit 0 at the end for the task to pass, whatever Claude thinks. When it fails, the output goes straight back to Antigravity. It is a shell command on your computer, so it only ever comes from you: the command line or the dashboard form. Claude Desktop can't set one, and the harness never runs a command an agent suggested.

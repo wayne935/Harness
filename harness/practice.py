@@ -51,7 +51,7 @@ def load_suite(path: Path | str | None = None, only: list[str] | None = None) ->
     folder = Path(path) if path else DEFAULT_SUITE
     tasks = []
     for f in sorted(folder.glob("*.toml")):
-        d = tomllib.loads(f.read_text(encoding="utf-8"))
+        d = tomllib.loads(f.read_text(encoding="utf-8-sig"))
         t = PracticeTask(id=d["id"], category=d.get("category", "coding"), title=d.get("title", d["id"]),
                          goal=d["goal"].strip(), grade=d.get("grade", {}), files=d.get("files", {}))
         if not only or t.id in only:

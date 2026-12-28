@@ -103,6 +103,6 @@ const ZH_SERVER = [
   [/^This task runs in another window.*$/, "這個任務在另一個視窗執行，請在那個視窗按 Ctrl+C 停止。"],
   [/^No practice round is running$/, "目前沒有進行中的練習。"],
   [/^stopped by hand or by the dashboard closing$/, "由你手動停止，或是 harness 被關閉。"],
-  [/^stopped by hand$/, "由你手動停止。"],
+  [/^the window or computer running it was closed$/, "執行它的視窗或電腦被關閉了。"],
   [/^by hand on the dashboard$|^by hand$|^added by hand$/, "手動操作"],
 ];
