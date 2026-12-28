@@ -34,6 +34,10 @@ MAX_LISTED = 100
 PRIVATE = (".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", "*credential*", "*secret*")
 
 
+# On POSIX a subprocess gets its own process group, so kill_tree can end everything it started.
+NEW_GROUP = {} if os.name == "nt" else {"start_new_session": True}
+
+
 def _private(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1].lower()
     return any(fnmatch.fnmatch(name, p) for p in PRIVATE)
@@ -108,24 +112,24 @@ async def run_command(command: str, cwd: str | Path, timeout: float) -> tuple[in
 
     `{python}` in the command stands for the harness's own interpreter."""
     py = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
-    group = {} if os.name == "nt" else {"start_new_session": True}
     proc = await asyncio.create_subprocess_shell(
         command.replace("{python}", py), cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **group,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **NEW_GROUP,
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        await _kill_tree(proc)
+        await kill_tree(proc)
         return None, f"timed out after {timeout:g}s"
     except BaseException:
-        await _kill_tree(proc)
+        await kill_tree(proc)
         raise
     return proc.returncode, out.decode("utf-8", "replace")
 
 
-async def _kill_tree(proc) -> None:
-    """Stop the shell and whatever it started (a hung test run would otherwise live on)."""
+async def kill_tree(proc) -> None:
+    """Stop a process and whatever it started. On Windows `claude` is a .cmd that starts node, and
+    a verify command is a shell, so ending only the direct child would leave the real work running."""
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)

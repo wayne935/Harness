@@ -30,7 +30,7 @@ def wait_done(client, task_id, timeout=5):
 
 def test_index_and_config(client):
     page = client.get("/").text
-    for name, kind in (("style.css", "text/css"), ("app.js", "text/javascript")):
+    for name, kind in (("style.css", "text/css"), ("app.js", "text/javascript"), ("zh.js", "text/javascript")):
         assert f"/static/{name}" in page
         r = client.get(f"/static/{name}")
         assert r.status_code == 200 and r.headers["content-type"].startswith(kind)

@@ -18,6 +18,7 @@ import anthropic
 from pydantic import BaseModel, Field
 
 from .config import Settings
+from .evidence import NEW_GROUP, kill_tree
 
 
 # --- what Claude returns for each phase --------------------------------------
@@ -266,7 +267,8 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
             )
         self.cmd = [exe, *settings.claude_command[1:]]
         # an empty working folder, so Claude Code doesn't pick up a project's CLAUDE.md
-        self.workdir = Path(tempfile.mkdtemp(prefix="harness-claude-"))
+        self._tmp = tempfile.TemporaryDirectory(prefix="harness-claude-", ignore_cleanup_errors=True)
+        self.workdir = Path(self._tmp.name)
         self.system_file = self.workdir / "system.md"
         self.system_file.write_text(SYSTEM, encoding="utf-8")
 
@@ -287,13 +289,16 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
         env.pop("ANTHROPIC_API_KEY", None)
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=self.workdir, env=env,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **NEW_GROUP,
         )
         try:
             out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), self.s.claude_timeout)
         except asyncio.TimeoutError:
-            proc.kill()
+            await kill_tree(proc)
             raise RuntimeError(f"Claude Code did not answer within {self.s.claude_timeout}s")
+        except BaseException:  # the task was stopped: don't leave Claude running (and using up quota)
+            await kill_tree(proc)
+            raise
         text = out.decode("utf-8", "replace").strip()
         try:
             data = json.loads(text)

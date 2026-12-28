@@ -34,7 +34,7 @@ from .store import Store
 STATIC = Path(__file__).with_name("static")
 # Types are spelled out because on Windows Python takes them from the registry, which can say
 # text/plain for these, and browsers refuse a stylesheet served as that.
-ASSETS = {"style.css": "text/css", "app.js": "text/javascript"}
+ASSETS = {"style.css": "text/css", "app.js": "text/javascript", "zh.js": "text/javascript"}
 NO_CACHE = {"Cache-Control": "no-cache"}  # revalidate, so an updated harness never shows an old page
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "testserver"}
 
@@ -84,7 +84,7 @@ def create_app(
     make_orch = orchestrator_factory or (lambda: make_orchestrator(settings))
     app = FastAPI(title="Harness dashboard", docs_url=None, redoc_url=None)
     app.state.store = store
-    app.state.running: set[asyncio.Task] = set()
+    app.state.running: dict[str, asyncio.Task] = {}  # tasks started from this dashboard, by task id
     app.state.round_task = None
 
     # All endpoints are async so every DB call runs on the event loop thread
@@ -223,14 +223,13 @@ def create_app(
         executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
 
         async def run():
-            try:
-                async with executor:
-                    await practice.run_round(settings, store, make_orch, executor, tasks, round_id=round_id)
-            except Exception:
-                store.finish_round(round_id)
-                raise
+            async with executor:
+                await practice.run_round(settings, store, make_orch, executor, tasks, round_id=round_id)
 
-        app.state.round_task = asyncio.create_task(run())
+        # On the task itself, not inside run(): a round stopped before it began never enters run().
+        t = asyncio.create_task(run())
+        t.add_done_callback(lambda t: (t.cancelled() or t.exception()) and store.finish_round(round_id))
+        app.state.round_task = t
         return {"round_id": round_id}
 
     @app.post("/api/tasks", status_code=202)
@@ -269,6 +268,32 @@ def create_app(
         launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
         return {"task_id": task_id}
 
+    @app.post("/api/tasks/{task_id}/stop")
+    async def stop_task(task_id: str, request: Request):
+        """Stop a running task now. It ends up paused, so it can be resumed."""
+        _guard_local(request)
+        task = store.task(task_id)
+        if not task:
+            raise HTTPException(404, "No such task")
+        if task["status"] != "running":  # includes a finished task Claude is still learning from
+            raise HTTPException(409, "This task is not running")
+        t = app.state.running.get(task_id)
+        if t is None:
+            if app.state.round_task is not None and not app.state.round_task.done() and task["goal"].startswith("[practice: "):
+                raise HTTPException(409, "This task belongs to a practice round. Stop the round on the Scorecard page.")
+            raise HTTPException(409, "This task runs in another window. Press Ctrl+C there to stop it.")
+        await _cancel(t)
+        return {"task_id": task_id, "status": store.task(task_id)["status"]}
+
+    @app.post("/api/practice/stop")
+    async def stop_round(request: Request):
+        _guard_local(request)
+        t = app.state.round_task
+        if t is None or t.done():
+            raise HTTPException(409, "No practice round is running")
+        await _cancel(t)
+        return {"stopped": True}
+
     def launch(task_id: str, mock: bool, go) -> None:
         """Run a task in the background, with its own executor."""
         executor = MockExecutor() if mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
@@ -283,11 +308,22 @@ def create_app(
                 if not isinstance(e, Exception):
                     raise
 
+        def ended(t: asyncio.Task) -> None:
+            app.state.running.pop(task_id, None)
+            if t.cancelled() and store.task(task_id)["status"] == "running":  # stopped before run() began
+                pause(store, task_id, asyncio.CancelledError())
+
         t = asyncio.create_task(run())
-        app.state.running.add(t)
-        t.add_done_callback(app.state.running.discard)
+        app.state.running[task_id] = t
+        t.add_done_callback(ended)
 
     return app
+
+
+async def _cancel(t: asyncio.Task, wait: float = 15) -> None:
+    """Cancel and wait until it has let go of its subprocesses (or `wait` seconds have passed)."""
+    t.cancel()
+    await asyncio.wait({t}, timeout=wait)
 
 
 def _guard_local(request: Request) -> None:

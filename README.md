@@ -333,7 +333,9 @@ A bigger test for the team, with hidden acceptance tests and a control group, is
 - **The overview** lists the plan, including steps that haven't started, the files changed, and the folder, verify command and id. Click a step to jump to it.
 - **Lessons:** the playbook, with how often each lesson was used, how many of those tasks succeeded, how often reflections confirmed it, and its history linked back to tasks. Retire or restore lessons and automatic checks by hand.
 
-Ctrl+B hides the sidebar. Light or dark follows your system.
+**Stop** next to a running task ends it at once, including the Claude and Antigravity processes it started. The task is then paused, and **Resume** carries on from the last finished step. A practice round has its own Stop on the Scorecard page. A task started with `harness run` is stopped with Ctrl+C in its own window.
+
+The page is in Traditional Chinese when your browser is set to Chinese, and in English otherwise; switch at the bottom of the sidebar. Ctrl+B hides the sidebar. Light or dark follows your system.
 
 ![Lessons](docs/lessons.png)
 

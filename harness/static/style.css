@@ -60,8 +60,11 @@ code { font-family: var(--mono); font-size: .9em; }
 .recent > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recents .none { color: var(--muted); padding: 12px 10px; font-size: 13px; }
 .side-foot { flex: none; border-top: 1px solid var(--line); padding: 11px 18px 13px; font-size: 12.5px; color: var(--muted); display: grid; gap: 3px; }
-.side-foot div { display: flex; justify-content: space-between; gap: 12px; }
+.cfg { display: grid; gap: 3px; }
+.cfg > div { display: flex; justify-content: space-between; gap: 12px; }
 .side-foot .who { display: flex; align-items: center; justify-content: flex-start; gap: 7px; color: var(--soft); }
+.lang { justify-self: start; margin: 5px 0 0 -8px; padding: 3px 8px; border-radius: 7px; }
+.lang:hover { background: var(--hover); color: var(--ink); }
 .side-foot .val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* --- who did it: one dot per team member --- */

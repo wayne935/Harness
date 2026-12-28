@@ -20,30 +20,48 @@ function svg(tag, attrs, ...kids) {
 }
 const icon = (name, cls = "i") => svg("svg", { class: cls.includes("i ") || cls === "i" ? cls : "i " + cls, "aria-hidden": "true" }, svg("use", { href: "#i-" + name }));
 
+// ---- language ------------------------------------------------------------------
+// The English text is the key; zh.js holds the Traditional Chinese for each one.
+let lang = "en";
+const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
+const T = (en, vars = {}) => fill((lang === "zh" && ZH[en]) || en, vars);
+const N = (n, one, many, vars = {}) => T(n === 1 && lang === "en" ? one : many, { n, ...vars });
+const locale = () => (lang === "zh" ? "zh-TW" : "en");
+const comma = (xs) => xs.join(lang === "zh" ? "，" : ", ");
+/** Messages the harness itself writes (errors, why a task paused). */
+function fromServer(text) {
+  if (lang === "zh") for (const [re, zh] of ZH_SERVER) {
+    const m = String(text).match(re);
+    if (m) return String(text).replace(m[0], () => fill(zh, m));
+  }
+  return text;
+}
+
 // ---- small helpers -----------------------------------------------------------
 const now = () => Date.now() / 1000;
-const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const oneLine = (s, n = 200) => { s = String(s ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n) + "…" : s; };
 const bullets = (xs) => xs.map((x) => "• " + x).join("\n");
 const numbered = (xs) => xs.map((x, i) => `${i + 1}. ${x}`).join("\n");
-const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-const day = (ts) => new Date(ts * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", hour12: false });
+const day = (ts) => new Date(ts * 1000).toLocaleDateString(locale(), { month: "short", day: "numeric" });
 const isToday = (ts) => new Date(ts * 1000).toDateString() === new Date().toDateString();
 const when = (ts) => (isToday(ts) ? clock(ts) : `${day(ts)}, ${clock(ts)}`);
 function dur(s) {
   s = Math.max(0, Math.round(s));
-  if (s < 60) return s + "s";
-  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  if (s < 60) return T("{s}s", { s });
+  if (s < 3600) return T("{m}m {s}s", { m: Math.floor(s / 60), s: s % 60 });
+  return T("{h}h {m}m", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
 }
 const store = {  // localStorage can be blocked; preferences are not worth an error
   get(k) { try { return localStorage.getItem("harness." + k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem("harness." + k, v); } catch { /* ignore */ } },
 };
 
-class ApiError extends Error {}
+class ApiError extends Error {}  // the harness answered with an error
+class Offline extends Error {}   // the harness didn't answer
 async function api(path, body) {
-  const r = await fetch(path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .catch((e) => { throw new Offline(e.message); });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const d = data.detail;
@@ -51,7 +69,7 @@ async function api(path, body) {
   }
   return data;
 }
-const problem = (e) => (e instanceof ApiError ? e.message : "Can't reach the harness. Is \"harness serve\" still running?");
+const problem = (e) => (e instanceof ApiError ? fromServer(e.message) : T("Can't reach the harness. Is 'harness serve' still running?"));
 
 const STATUS_WORD = { succeeded: "Succeeded", failed: "Failed", running: "Running", paused: "Paused" };
 function statusIcon(s) {
@@ -74,7 +92,7 @@ setInterval(() => { for (const t of document.querySelectorAll("[data-since]")) t
 /** Practice tasks carry their id in the goal; show that instead of the boilerplate. */
 function titleOf(goal) {
   const m = goal.match(/^\[practice: ([^\]]+)\]/);
-  return m ? "Practice: " + m[1] : oneLine(goal, 120);
+  return m ? T("Practice: {id}", { id: m[1] }) : oneLine(goal, 120);
 }
 
 // ---- a little Markdown (built as DOM nodes, so nothing in a result can run) -------
@@ -145,53 +163,53 @@ function describe(e) {
   const p = e.payload;
   switch (e.phase) {
     case "task_start": case "task_end": return null;
-    case "resume": return { label: "Resumed" };
+    case "resume": return { label: T("Resumed") };
     case "propose": return {
-      label: p.kind === "split" ? `Planned ${plural(p.subgoals.length, "step")}` : "Planned the work", text: p.approach,
-      detail: (p.kind === "split" ? "Steps:\n" + numbered(p.subgoals) : "Instructions for Antigravity:\n" + p.instructions)
-        + "\n\nDone when:\n" + bullets(p.success_criteria) };
+      label: p.kind === "split" ? N(p.subgoals.length, "Planned {n} step", "Planned {n} steps") : T("Planned the work"), text: p.approach,
+      detail: (p.kind === "split" ? T("Steps:") + "\n" + numbered(p.subgoals) : T("Instructions for Antigravity:") + "\n" + p.instructions)
+        + "\n\n" + T("Done when:") + "\n" + bullets(p.success_criteria) };
     case "probe_send": return p.follow_up
-      ? { label: "Sent back to Antigravity", text: p.follow_up }
-      : { label: p.attempt > 1 ? "Sent to Antigravity again" : "Sent to Antigravity", detail: p.prompt, snip: p.prompt };
-    case "probe_result": return { label: p.is_error ? "Antigravity hit an error" : "Antigravity replied", detail: p.output, snip: p.output, bad: p.is_error };
+      ? { label: T("Sent back to Antigravity"), text: p.follow_up }
+      : { label: p.attempt > 1 ? T("Sent to Antigravity again") : T("Sent to Antigravity"), detail: p.prompt, snip: p.prompt };
+    case "probe_result": return { label: p.is_error ? T("Antigravity hit an error") : T("Antigravity replied"), detail: p.output, snip: p.output, bad: p.is_error };
     case "evidence": {
       const all = [...p.added, ...p.modified, ...p.deleted];
-      return { label: all.length ? `${plural(all.length, "file")} changed` : "No files changed", snip: all.join(", "), diff: all.length ? p.text : null };
+      return { label: all.length ? N(all.length, "{n} file changed", "{n} files changed") : T("No files changed"), snip: all.join(", "), diff: all.length ? p.text : null };
     }
     case "gate": {
       const fails = p.results.filter((r) => !r.passed);
-      return { label: p.passed ? "Automatic checks passed" : "Automatic checks found a problem", bad: !p.passed,
-        text: p.passed ? `${plural(p.results.length, "check")} on ${plural(p.changed.length, "changed file")}` : fails.map((r) => r.message).join("\n"),
+      return { label: p.passed ? T("Automatic checks passed") : T("Automatic checks found a problem"), bad: !p.passed,
+        text: p.passed ? comma([N(p.results.length, "{n} check", "{n} checks"), N(p.changed.length, "{n} changed file", "{n} changed files")]) : fails.map((r) => r.message).join("\n"),
         detail: p.results.map((r) => `${r.passed ? "pass" : "FAIL"}  ${r.message}${r.hits.length ? "\n      " + r.hits.join("\n      ") : ""}`).join("\n")
-          + (p.changed.length ? "\n\nChanged files:\n" + p.changed.join("\n") : "") };
+          + (p.changed.length ? "\n\n" + T("Changed files:") + "\n" + p.changed.join("\n") : "") };
     }
-    case "verify": return { label: p.passed ? "Verify command passed" : p.exit == null ? "Verify command timed out" : "Verify command failed",
+    case "verify": return { label: p.passed ? T("Verify command passed") : p.exit == null ? T("Verify command timed out") : T("Verify command failed"),
       bad: !p.passed, snip: p.command, detail: `$ ${p.command}\n${p.output}${p.exit == null ? "" : `\n[exit ${p.exit}]`}` };
-    case "check": return p.passed ? { label: "Accepted", text: p.summary }
-      : { label: "Not there yet", bad: true, text: p.feedback || p.summary, detail: p.feedback && p.summary ? "So far:\n" + p.summary : null };
-    case "compose": return { label: p.passed ? "Put the results together" : "Put the results together, with gaps", bad: !p.passed,
+    case "check": return p.passed ? { label: T("Accepted"), text: p.summary }
+      : { label: T("Not there yet"), bad: true, text: p.feedback || p.summary, detail: p.feedback && p.summary ? T("So far:") + "\n" + p.summary : null };
+    case "compose": return { label: p.passed ? T("Put the results together") : T("Put the results together, with gaps"), bad: !p.passed,
       text: p.passed ? p.result : p.gaps || p.result, detail: p.passed || !p.gaps ? null : p.result };
-    case "replan": return { label: { continue: "Carried on after a problem", replace: "Changed the plan", stop: "Stopped here" }[p.action] || "Replanned", bad: p.action === "stop",
-      text: p.reason, detail: (p.subgoals.length ? "New steps:\n" + numbered(p.subgoals) + "\n\n" : "") + "Because:\n" + p.problem };
-    case "repair": return { label: "Final checks found problems, repairing", bad: true, detail: p.problem, snip: p.problem };
-    case "retry": return { label: "Claude didn't answer, trying again", bad: true, text: p.error };
-    case "paused": return { label: "Paused", bad: true, text: p.error };
-    case "error": return { label: "Error", bad: true, text: p.error };
-    case "recall": return { label: `Recalled ${plural(p.lessons.length, "lesson")}`, text: bullets(p.lessons.map((l) => l.text)), snip: p.lessons.map((l) => l.text).join(" ") };
-    case "grade": return { label: p.passed ? "Graded: pass" : "Graded: fail", bad: !p.passed, detail: p.notes,
-      text: p.passed === p.self_passed ? "Agrees with the team's own check." : p.passed ? "The team thought it failed, but it passed." : "The team thought it passed, but it failed." };
-    case "reflect": return { label: "Looked back on the task", text: p.summary,
-      detail: [p.went_well.length && "Went well:\n" + bullets(p.went_well), p.went_wrong.length && "Went wrong:\n" + bullets(p.went_wrong)].filter(Boolean).join("\n\n") };
+    case "replan": return { label: { continue: T("Carried on after a problem"), replace: T("Changed the plan"), stop: T("Gave up on this part") }[p.action], bad: p.action === "stop",
+      text: p.reason, detail: (p.subgoals.length ? T("New steps:") + "\n" + numbered(p.subgoals) + "\n\n" : "") + T("Because:") + "\n" + p.problem };
+    case "repair": return { label: T("Final checks found problems, repairing"), bad: true, detail: p.problem, snip: p.problem };
+    case "retry": return { label: T("Claude didn't answer, trying again"), bad: true, text: p.error };
+    case "paused": return { label: T("Paused"), bad: true, text: fromServer(p.error) };
+    case "error": return { label: T("Error"), bad: true, text: p.error };
+    case "recall": return { label: N(p.lessons.length, "Recalled {n} lesson", "Recalled {n} lessons"), text: bullets(p.lessons.map((l) => l.text)), snip: p.lessons.map((l) => l.text).join(" ") };
+    case "grade": return { label: p.passed ? T("Graded: pass") : T("Graded: fail"), bad: !p.passed, detail: p.notes,
+      text: p.passed === p.self_passed ? T("Agrees with the team's own check.") : p.passed ? T("The team thought it failed, but it passed.") : T("The team thought it passed, but it failed.") };
+    case "reflect": return { label: T("Looked back on the task"), text: p.summary,
+      detail: [p.went_well.length && T("Went well:") + "\n" + bullets(p.went_well), p.went_wrong.length && T("Went wrong:") + "\n" + bullets(p.went_wrong)].filter(Boolean).join("\n\n") };
     case "update": {
       const a = p.applied, parts = [];
-      for (const [k, w] of [["add", "added"], ["reinforce", "reinforced"], ["revise", "revised"], ["retire", "retired"], ["promote", "turned into a check"], ["demote", "no longer a check"]])
-        if ((a[k] || []).length) parts.push(`${a[k].length} ${w}`);
+      for (const [k, w] of [["add", "{n} added"], ["reinforce", "{n} reinforced"], ["revise", "{n} revised"], ["retire", "{n} retired"], ["promote", "{n} turned into a check"], ["demote", "{n} no longer a check"]])
+        if ((a[k] || []).length) parts.push(T(w, { n: a[k].length }));
       const refused = (a.skipped || []).filter((x) => x.why);
-      return { label: parts.length ? "Updated the lessons" : "No lessons changed", snip: parts.join(", "),
+      return { label: parts.length ? T("Updated the lessons") : T("No lessons changed"), snip: comma(parts),
         detail: [...p.ops.map((o) => `${o.action}${o.lesson_id ? " " + o.lesson_id : ""}: ${o.text || ""}${checkSpec(o.check)}${o.reason ? "\n  why: " + o.reason : ""}`),
-          refused.length && "Not applied:\n" + bullets(refused.map((x) => `${x.action} ${x.lesson_id || ""}: ${x.why}`))].filter(Boolean).join("\n\n") };
+          refused.length && T("Not applied:") + "\n" + bullets(refused.map((x) => `${x.action} ${x.lesson_id || ""}: ${x.why}`))].filter(Boolean).join("\n\n") };
     }
-    case "auto_retire": return { label: "Retired lessons that weren't helping", text: p.lessons.join(", ") };
+    case "auto_retire": return { label: T("Retired lessons that weren't helping"), text: p.lessons.join(", ") };
     default: return { label: e.phase, detail: JSON.stringify(p, null, 2) };
   }
 }
@@ -202,9 +220,9 @@ function eventRow(e, said) {
   if (e.phase === "propose" && said === true) d.text = "";  // its text is already shown as prose above
   const who = WHO[e.actor] || "harness";
   const dot = el("span", "dot " + who);
-  dot.title = WHO_NAME[who];
+  dot.title = T(WHO_NAME[who]);
   const t = el("time", "", clock(e.ts));
-  t.title = new Date(e.ts * 1000).toLocaleString();
+  t.title = new Date(e.ts * 1000).toLocaleString(locale());
   const head = [dot, el("span", "label", d.label), el("span", "snip", oneLine(d.snip ?? d.text)), t];
   if (!d.text && !d.detail && !d.diff) return el("div", "row flat" + (d.bad ? " bad" : ""), ...head);
   const row = el("details", "row" + (d.bad ? " bad" : ""), el("summary", "", ...head, icon("chevron", "chev")));
@@ -270,8 +288,8 @@ function mark(a, on) { a.classList.toggle("on", on); if (on) a.setAttribute("ari
 function heading() {
   const t = page === "task" ? cur?.task : null;
   $("#title").textContent = t ? titleOf(t.goal) : "";
-  const state = t && t.status !== "succeeded" ? STATUS_WORD[t.status] + ": " : "";
-  document.title = t ? state + titleOf(t.goal) : { lessons: "Lessons", score: "Scorecard" }[page] || "Harness";
+  const state = t && t.status !== "succeeded" ? T(STATUS_WORD[t.status]) + ": " : "";
+  document.title = t ? state + titleOf(t.goal) : { lessons: T("Lessons"), score: T("Scorecard") }[page] || "Harness";
 }
 
 async function refresh() {
@@ -295,7 +313,7 @@ async function refresh() {
         drawTask();
       } catch (e) {
         if (!(e instanceof ApiError)) throw e;
-        $("#task").replaceChildren(el("div", "blank", "This task isn't in the log of the harness you are running. Pick another one from the sidebar."));
+        $("#task").replaceChildren(el("div", "blank", T("This task isn't in the log of the harness you are running. Pick another one from the sidebar.")));
       }
     } else if (page === "lessons") {
       const data = await Promise.all([api("/api/lessons"), api("/api/checks")]);
@@ -311,7 +329,7 @@ async function refresh() {
   } catch (e) {
     if (stale()) return;
     console.error(e);
-    $("#offline").hidden = e instanceof ApiError;
+    $("#offline").hidden = !(e instanceof Offline);
   }
   const busy = (page === "task" && cur.task && (cur.task.status === "running" || learning())) || (page === "score" && scoreRunning);
   timer = setTimeout(refresh, busy ? 1200 : 4000);
@@ -320,10 +338,13 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 async function loadConfig() {
   config = await api("/api/config");
+  drawConfig();
+}
+function drawConfig() {
   const line = (who, name, val) => el("div", "", el("span", "who", el("span", "dot " + who), name), el("span", "val", val));
-  $("#cfg").replaceChildren(line("claude", "Claude", `${config.model.replace(/^claude-/, "")}, ${config.effort} effort`),
-    line("agy", "Antigravity", config.agy_configured ? "set up" : "not connected"));
-  $("#cfg").title = "Log: " + config.db_path + (config.learn ? "" : "\nLearning is off");
+  $("#cfg").replaceChildren(line("claude", "Claude", T("{model}, {effort} effort", { model: config.model.replace(/^claude-/, ""), effort: config.effort })),
+    line("agy", "Antigravity", config.agy_configured ? T("set up") : T("not connected")));
+  $("#cfg").title = T("Log: {path}", { path: config.db_path }) + (config.learn ? "" : "\n" + T("Learning is off"));
   $("#model").textContent = config.model.replace(/^claude-/, "");
   if (!config.agy_configured) { $("#mock").checked = $("#mock").disabled = true; $("#agy-note").hidden = false; }
 }
@@ -334,18 +355,18 @@ function drawTasks() {
   if (!changed("tasks", [sel, new Date().toDateString(), tasks.map((t) => [t.id, t.status])])) return;
   const box = $("#tasks"), top = box.scrollTop, yesterday = new Date(Date.now() - 864e5).toDateString();
   box.replaceChildren();
-  if (!tasks.length) box.append(el("p", "none", "Tasks you start show up here."));
+  if (!tasks.length) box.append(el("p", "none", T("Tasks you start show up here.")));
   let group = null;
   for (const t of tasks) {
     const d = new Date(t.created_at * 1000).toDateString();
-    const g = d === new Date().toDateString() ? "Today" : d === yesterday ? "Yesterday" : "Earlier";
+    const g = d === new Date().toDateString() ? T("Today") : d === yesterday ? T("Yesterday") : T("Earlier");
     if (g !== group) box.append(el("h2", "", (group = g)));
     const a = el("a", "recent", el("span", "", titleOf(t.goal)));
     a.href = "#task=" + t.id;
-    a.title = `${oneLine(t.goal, 300)}\n${STATUS_WORD[t.status]}, ${when(t.created_at)}`;
+    a.title = `${oneLine(t.goal, 300)}\n${T(STATUS_WORD[t.status])}, ${when(t.created_at)}`;
     if (t.status !== "succeeded") {  // success is the quiet case
       const s = statusIcon(t.status);
-      s.setAttribute("role", "img"); s.removeAttribute("aria-hidden"); s.setAttribute("aria-label", STATUS_WORD[t.status]);
+      s.setAttribute("role", "img"); s.removeAttribute("aria-hidden"); s.setAttribute("aria-label", T(STATUS_WORD[t.status]));
       a.append(s);
     }
     mark(a, t.id === sel);
@@ -387,15 +408,15 @@ function learning() {
 function activity(last) {
   const p = last.payload;
   switch (last.phase) {
-    case "probe_send": return ["agy", p.follow_up ? "Antigravity is fixing it" : "Antigravity is working"];
-    case "propose": return p.kind === "split" ? ["claude", "Claude is planning the first step"] : ["agy", "Handing over to Antigravity"];
-    case "probe_result": return p.is_error ? ["agy", "Trying Antigravity again"] : ["claude", "Claude is checking the work"];
-    case "evidence": case "gate": case "verify": return ["claude", p.passed === false && p.feedback ? "Sending the problem back" : "Claude is checking the work"];
-    case "check": return p.passed ? ["claude", "Claude is moving to the next part"] : ["agy", "Sending the feedback back"];
-    case "retry": return ["claude", "Claude didn't answer, trying again shortly"];
-    case "compose": return ["claude", "Finishing up"];
-    case "repair": return ["agy", "Repairing what the final checks found"];
-    default: return ["claude", "Claude is planning"];
+    case "probe_send": return ["agy", p.follow_up ? T("Antigravity is fixing it") : T("Antigravity is working")];
+    case "propose": return p.kind === "split" ? ["claude", T("Claude is planning the first step")] : ["agy", T("Handing over to Antigravity")];
+    case "probe_result": return p.is_error ? ["agy", T("Trying Antigravity again")] : ["claude", T("Claude is checking the work")];
+    case "evidence": case "gate": case "verify": return ["claude", p.passed === false && p.feedback ? T("Sending the problem back") : T("Claude is checking the work")];
+    case "check": return p.passed ? ["claude", T("Claude is moving to the next part")] : ["agy", T("Sending the feedback back")];
+    case "retry": return ["claude", T("Claude didn't answer, trying again shortly")];
+    case "compose": return ["claude", T("Finishing up")];
+    case "repair": return ["agy", T("Repairing what the final checks found")];
+    default: return ["claude", T("Claude is planning")];
   }
 }
 
@@ -432,13 +453,23 @@ function blocksOf({ task, nodes, events }) {
   return blocks;
 }
 
+function stopButton(path, hint, err) {
+  const stop = el("button", "link", icon("stop"), T("Stop"));
+  stop.title = hint;
+  stop.onclick = async () => {
+    stop.disabled = true; err.textContent = "";
+    try { await api(path, {}); refresh(); } catch (e) { err.textContent = problem(e); stop.disabled = false; }
+  };
+  return stop;
+}
+
 const DRAW = {
   ask(b) {
     const box = el("div", "ask", b.goal);
     if (b.goal.length < 700 && b.goal.split("\n").length < 12) return [box];
     box.classList.add("long");
-    const more = el("button", "link more", "Show all");
-    more.onclick = () => { more.textContent = box.classList.toggle("long") ? "Show all" : "Show less"; };
+    const more = el("button", "link more", T("Show all"));
+    more.onclick = () => { more.textContent = box.classList.toggle("long") ? T("Show all") : T("Show less"); };
     return [box, more];
   },
   say: (b) => [markdown(b.text)],
@@ -446,8 +477,8 @@ const DRAW = {
   step(b) {
     const n = b.node, runs = b.events.filter((e) => e.phase === "probe_result").length;
     const status = n.status === "running" && b.halted ? "paused" : n.status;
-    const aside = el("span", "aside", runs > 1 ? `${runs} runs` : "");
-    const box = el("details", "step", el("summary", "", statusIcon(status), el("span", "name", b.single ? "Doing it in one step" : n.goal), aside, icon("chevron", "chev")));
+    const aside = el("span", "aside", runs > 1 ? T("{n} runs", { n: runs }) : "");
+    const box = el("details", "step", el("summary", "", statusIcon(status), el("span", "name", b.single ? T("Doing it in one step") : n.goal), aside, icon("chevron", "chev")));
     box.dataset.key = b.key;
     box.style.marginLeft = Math.max(0, n.depth - 1) * 20 + "px";
     // finished steps fold away; what is running or went wrong stays in view
@@ -455,40 +486,41 @@ const DRAW = {
     return [box];
   },
   live(b) {
-    const [who, text] = activity(b.last);
-    const line = el("div", "live", pair(who), el("span", "", text), ticking(b.last.ts));
-    line.setAttribute("role", "status");
-    const quiet = el("p", "stale", "Nothing new for over half an hour. If the window running this task was closed, take it over with ", el("code", "", `harness resume ${cur.id} --force`), ".");
+    const [who, text] = activity(b.last), say = el("span", "", text), err = el("span", "err");
+    say.setAttribute("role", "status");
+    const stop = stopButton(`/api/tasks/${cur.id}/stop`, T("Stop now. Finished steps are kept, and you can resume later."), err);
+    const line = el("div", "live", pair(who), say, ticking(b.last.ts), stop, err);
+    const quiet = el("p", "stale", T("Nothing new for over half an hour. If the window running this task was closed, take it over with:"), " ", el("code", "", `harness resume ${cur.id} --force`));
     return now() - b.last.ts > 2100 ? [line, quiet] : [line];
   },
-  learning() { return [el("div", "live", pair("claude"), el("span", "", "Claude is noting what the team learned"))]; },
+  learning() { return [el("div", "live", pair("claude"), el("span", "", T("Claude is noting what the team learned")))]; },
   paused(b) {
-    const go = el("button", "btn", "Resume"), err = el("span", "err");
+    const go = el("button", "btn", T("Resume")), err = el("span", "err");
     go.onclick = async () => {
       go.disabled = true; err.textContent = "";
       try { await api(`/api/tasks/${cur.id}/resume`, {}); refresh(); } catch (e) { err.textContent = problem(e); go.disabled = false; }
     };
-    return [el("div", "callout", el("h3", "", icon("pause", "st paused"), "Paused"), el("p", "", b.why), el("p", "", "Finished steps are kept."), el("div", "acts", go, err))];
+    return [el("div", "callout", el("h3", "", icon("pause", "st paused"), T("Paused")), el("p", "", fromServer(b.why)), el("p", "", T("Finished steps are kept.")), el("div", "acts", go, err))];
   },
   result(b) {
     const out = [];
-    if (!b.ok) out.push(el("p", "verdict", icon("x", "st bad"), "The goal was not met"));
-    out.push(markdown(b.text || (b.ok ? "Done." : "No result was recorded.")));
-    const copy = el("button", "link", icon("copy"), el("b", "", "Copy"));
+    if (!b.ok) out.push(el("p", "verdict", icon("x", "st bad"), T("The goal was not met")));
+    out.push(markdown(b.text || (b.ok ? T("Done.") : T("No result was recorded."))));
+    const copy = el("button", "link", icon("copy"), el("b", "", T("Copy")));
     copy.lastChild.style.fontWeight = "inherit";
     copy.onclick = async () => {
       let ok = true;
       try { await navigator.clipboard.writeText(b.text || ""); } catch { ok = false; }
-      copy.lastChild.textContent = ok ? "Copied" : "Couldn't copy";
-      setTimeout(() => { copy.lastChild.textContent = "Copy"; }, 1600);
+      copy.lastChild.textContent = ok ? T("Copied") : T("Couldn't copy");
+      setTimeout(() => { copy.lastChild.textContent = T("Copy"); }, 1600);
     };
     const after = el("div", "after", copy);
     if (b.cwd) {
-      const again = el("button", "link", icon("folder"), "New task in this folder");
-      again.onclick = () => { $("#cwd").value = b.cwd; $("#verify").value = cur.task.options.verify || ""; fields(); location.hash = "new"; };
+      const again = el("button", "link", icon("folder"), T("New task in this folder"));
+      again.onclick = () => { $("#cwd").value = b.cwd; $("#verify").value = cur.task.options.verify || ""; fields(); location.hash = T("new"); };
       after.append(again);
     }
-    after.append(el("span", "", `Took ${dur(b.took)}`));
+    after.append(el("span", "", T("Took {time}", { time: dur(b.took) })));
     return [...out, after];
   },
 };
@@ -545,7 +577,7 @@ function drawPanel({ task, nodes, events }) {
     for (const f of e.payload[how]) files.set(f, how === "modified" && files.get(f) === "added" ? "added" : how);
   if (!changed("panel", [task, nodes, [...files], events.filter((e) => e.phase === "propose" || e.phase === "replan").length])) return;
   const panel = $("#panel"), top = panel.scrollTop, open = task.status === "running" || task.status === "paused";
-  panel.replaceChildren(el("h2", "", "Plan"));
+  panel.replaceChildren(el("h2", "", T("Plan")));
 
   const root = nodes.find((n) => !n.parent_id);
   const draw = (parent) => {
@@ -554,7 +586,7 @@ function drawPanel({ task, nodes, events }) {
       const status = n.status === "running" && !(task.status === "running") ? "paused" : n.status;
       const b = el("button", "todo-item", statusIcon(status), el("span", "", n.goal));
       b.style.paddingLeft = 8 + (n.depth - 1) * 16 + "px";
-      b.title = STATUS_WORD[status] + ": " + n.goal;
+      b.title = T(STATUS_WORD[status]) + ": " + n.goal;
       b.onclick = () => jump("n" + n.id);
       panel.append(b);
       draw(n);
@@ -568,32 +600,32 @@ function drawPanel({ task, nodes, events }) {
       panel.append(w);
     }
   };
-  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", "Claude is still planning."));
+  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", T("Claude is still planning.")));
   else if (root.kind === "split") draw(root);
   else {
-    const b = el("button", "todo-item", statusIcon(root.status === "running" && task.status !== "running" ? "paused" : root.status), el("span", "", "Doing it in one step"));
+    const b = el("button", "todo-item", statusIcon(root.status === "running" && task.status !== "running" ? "paused" : root.status), el("span", "", T("Doing it in one step")));
     b.onclick = () => jump("n" + root.id);
     panel.append(b); draw(root);
   }
 
   if (task.cwd) {
-    panel.append(el("h2", "", "Files changed"));
-    if (!files.size) panel.append(el("p", "quiet", "None so far."));
+    panel.append(el("h2", "", T("Files changed")));
+    if (!files.size) panel.append(el("p", "quiet", T("None so far.")));
     const ul = el("ul", "files"), all = [...files].sort();
-    for (const [f, how] of all.slice(0, 40)) { const name = el("span", "", f); name.title = f; ul.append(el("li", "", name, el("span", "how", how === "added" ? "new" : how === "deleted" ? "deleted" : "edited"))); }
+    for (const [f, how] of all.slice(0, 40)) { const name = el("span", "", f); name.title = f; ul.append(el("li", "", name, el("span", "how", how === "added" ? T("new") : how === "deleted" ? T("deleted") : T("edited")))); }
     panel.append(ul);
-    if (all.length > 40) panel.append(el("p", "quiet", `and ${all.length - 40} more`));
+    if (all.length > 40) panel.append(el("p", "quiet", T("and {n} more", { n: all.length - 40 })));
   }
 
-  panel.append(el("h2", "", "Details"));
+  panel.append(el("h2", "", T("Details")));
   const dl = el("dl"), add = (k, v) => dl.append(el("dt", "", k), el("dd", "", v));
-  add("Status", STATUS_WORD[task.status]);
-  add("Started", when(task.created_at));
-  add("Time", task.finished_at ? dur(task.finished_at - task.created_at) : ticking(task.created_at));
-  if (task.cwd) add("Folder", task.cwd);
-  if (task.options.verify) add("Verify", el("code", "", task.options.verify));
-  if (task.options.mock) add("Executor", "Mock");
-  add("Task id", el("code", "", task.id));
+  add(T("Status"), T(STATUS_WORD[task.status]));
+  add(T("Started"), when(task.created_at));
+  add(T("Time"), task.finished_at ? dur(task.finished_at - task.created_at) : ticking(task.created_at));
+  if (task.cwd) add(T("Folder"), task.cwd);
+  if (task.options.verify) add(T("Verify"), el("code", "", task.options.verify));
+  if (task.options.mock) add(T("Executor"), T("Mock"));
+  add(T("Task id"), el("code", "", task.id));
   panel.append(dl);
   panel.scrollTop = top;
 }
@@ -610,18 +642,18 @@ function jump(key) {
 const HIST = { add: "Added", reinforce: "Reinforced", revise: "Revised", retire: "Retired", restore: "Restored", used: "Used" };
 function item(kind, x, text, whenText, facts, key) {
   const active = x.status === "active", verb = active ? "retire" : "restore";
-  const btn = el("button", "act", active ? "Retire" : "Restore"), err = el("p", "err");
+  const btn = el("button", "act", active ? T("Retire") : T("Restore")), err = el("p", "err");
   btn.onclick = async () => {
     btn.disabled = true;
     try { await api(`/api/${kind}/${x.id}/${verb}`, {}); refresh(); } catch (e) { err.textContent = problem(e); btn.disabled = false; }
   };
   const hist = el("ul", "hist");
   for (const h of x.history) {
-    const li = el("li", "", el("time", "", when(h.ts)), (HIST[h.action] || h.action) + (h.detail ? ": " + h.detail : ""));
-    if (h.task_id) { const a = el("a", "", "open task"); a.href = "#task=" + h.task_id; li.append(" ", a); }
+    const li = el("li", "", el("time", "", when(h.ts)), (HIST[h.action] ? T(HIST[h.action]) : h.action) + (h.detail ? (lang === "zh" ? "：" : ": ") + fromServer(h.detail) : ""));
+    if (h.task_id) { const a = el("a", "", T("open task")); a.href = "#task=" + h.task_id; li.append(" ", a); }
     hist.append(li);
   }
-  const d = el("details", "", el("summary", "", "History", icon("chevron", "chev")), hist);
+  const d = el("details", "", el("summary", "", T("History"), icon("chevron", "chev")), hist);
   remember(d, key, false);
   return el("div", "item", el("div", "", el("p", "text", text), el("p", "when", ...[].concat(whenText)), el("p", "facts", facts), d, err), btn);
 }
@@ -629,49 +661,49 @@ function split(box, list, make, noun) {
   const active = list.filter((x) => x.status === "active"), rest = list.filter((x) => x.status !== "active");
   if (active.length) box.append(el("div", "list", ...active.map(make)));
   if (rest.length) {
-    const d = el("details", "retired", el("summary", "", `${rest.length} retired`, icon("chevron", "chev")), el("div", "list", ...rest.map(make)));
+    const d = el("details", "retired", el("summary", "", T("{n} retired", { n: rest.length }), icon("chevron", "chev")), el("div", "list", ...rest.map(make)));
     remember(d, noun + "-retired", !active.length);
     box.append(d);
   }
 }
 function drawLessons(lessons, checks) {
   const box = $("#lessons");
-  box.replaceChildren(el("h2", "", "Lessons"),
-    el("p", "", "After each task Claude looks back at what happened and keeps what is worth remembering. Lessons that fit are used when planning the next task."));
-  if (!lessons.length) box.append(el("div", "blank", "No lessons yet. The first ones appear after a task finishes."));
+  box.replaceChildren(el("h2", "", T("Lessons")),
+    el("p", "", T("After each task Claude looks back at what happened and keeps what is worth remembering. Lessons that fit are used when planning the next task.")));
+  if (!lessons.length) box.append(el("div", "blank", T("No lessons yet. The first ones appear after a task finishes.")));
   split(box, lessons, (l) => {
-    const facts = [l.uses ? `Used in ${plural(l.uses, "task")}, ${l.wins} succeeded` : "Not used yet"];
-    if (l.reinforced) facts.push(`confirmed ${plural(l.reinforced, "time")}`);
-    for (const c of l.checks.filter((x) => x.status === "active")) facts.push(`enforced by a check that caught ${plural(c.catches, "problem")}`);
-    return item("lessons", l, l.text, "When: " + l.applies_when, facts.join(", "), "l" + l.id);
+    const facts = [l.uses ? N(l.uses, "Used in {n} task, {wins} succeeded", "Used in {n} tasks, {wins} succeeded", { wins: l.wins }) : T("Not used yet")];
+    if (l.reinforced) facts.push(N(l.reinforced, "confirmed {n} time", "confirmed {n} times"));
+    for (const c of l.checks.filter((x) => x.status === "active")) facts.push(N(c.catches, "enforced by a check that caught {n} problem", "enforced by a check that caught {n} problems"));
+    return item("lessons", l, l.text, T("When: {what}", { what: l.applies_when }), comma(facts), "l" + l.id);
   }, "lessons");
 
-  box.append(el("h3", "sub", "Automatic checks"),
-    el("p", "lead", "Lessons turned into rules the harness checks by itself after every Antigravity run. Claude creates one when a written lesson wasn't enough to stop a mistake."));
-  if (!checks.length) box.append(el("div", "blank", "No checks yet. You can add one with ", el("code", "", "harness checks add"), "."));
+  box.append(el("h3", "sub", T("Automatic checks")),
+    el("p", "lead", T("Lessons turned into rules the harness checks by itself after every Antigravity run. Claude creates one when a written lesson wasn't enough to stop a mistake.")));
+  if (!checks.length) box.append(el("div", "blank", T("No checks yet. You can add one with:"), " ", el("code", "", "harness checks add")));
   split(box, checks, (c) => {
     const sp = c.spec;
-    const what = c.kind === "forbid" ? ["Forbids ", el("code", "", sp.pattern), " in ", el("code", "", sp.glob.join(", "))]
-      : ["Requires ", el("code", "", sp.path), sp.contains.length ? " mentioning " + sp.contains.join(", ") : "", ...(sp.pattern ? [" matching ", el("code", "", sp.pattern)] : [])];
-    if (c.applies_when) what.push(", when: " + c.applies_when);
-    if (c.scope !== "global") what.push(", only in " + c.scope.replace(/^project:/, ""));
+    const what = c.kind === "forbid" ? [T("Forbids"), " ", el("code", "", sp.pattern), " ", T("in"), " ", el("code", "", sp.glob.join(", "))]
+      : [T("Requires"), " ", el("code", "", sp.path), sp.contains.length ? " " + T("mentioning {words}", { words: sp.contains.join(", ") }) : "", ...(sp.pattern ? [" " + T("matching") + " ", el("code", "", sp.pattern)] : [])];
+    if (c.applies_when) what.push(comma(["", T("when: {what}", { what: c.applies_when })]));
+    if (c.scope !== "global") what.push(comma(["", T("only in {folder}", { folder: c.scope.replace(/^project:/, "") })]));
     const learned = c.history.some((h) => h.action === "add" && h.task_id);
-    return item("checks", c, c.message, what, `Ran ${plural(c.runs, "time")}, caught ${plural(c.catches, "problem")}, ${learned ? "created by Claude" : "added by hand"}`, "c" + c.id);
+    return item("checks", c, c.message, what, comma([N(c.runs, "Ran {n} time", "Ran {n} times"), N(c.catches, "caught {n} problem", "caught {n} problems"), learned ? T("created by Claude") : T("added by hand")]), "c" + c.id);
   }, "checks");
 }
 
 // ---- scorecard ----------------------------------------------------------------------
 function barChart(title, values, { max, fmt, color }) {
-  const W = 360, H = 170, L = 38, B = 22, T = 10, slot = (W - L) / values.length, bw = Math.max(2, Math.min(34, slot * .6));
+  const W = 360, H = 170, L = 38, B = 22, TOP = 10, slot = (W - L) / values.length, bw = Math.max(2, Math.min(34, slot * .6));
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${title}: ${values.map(fmt).join(", ")}` });
   for (const f of [0, .5, 1]) {
-    const y = T + (H - T - B) * (1 - f);
+    const y = TOP + (H - TOP - B) * (1 - f);
     s.append(svg("line", { x1: L, x2: W, y1: y, y2: y, stroke: "var(--line)" }), svg("text", { x: L - 8, y: y + 4, "text-anchor": "end" }, fmt(max * f)));
   }
   const every = Math.ceil(values.length / 15);
   values.forEach((v, i) => {
-    const mid = L + slot * (i + .5), h = (H - T - B) * (v / max);
-    s.append(svg("rect", { x: mid - bw / 2, y: H - B - h, width: bw, height: h, rx: Math.min(3, bw / 2), fill: color }, svg("title", {}, `Round ${i + 1}: ${fmt(v)}`)));
+    const mid = L + slot * (i + .5), h = (H - TOP - B) * (v / max);
+    s.append(svg("rect", { x: mid - bw / 2, y: H - B - h, width: bw, height: h, rx: Math.min(3, bw / 2), fill: color }, svg("title", {}, T("Round {n}", { n: i + 1 }) + ": " + fmt(v))));
     if (i % every === 0) s.append(svg("text", { x: mid, y: H - 6, "text-anchor": "middle" }, String(i + 1)));
   });
   return el("div", "", el("h3", "", title), s);
@@ -680,10 +712,10 @@ function barChart(title, values, { max, fmt, color }) {
 let roundMock = null;
 function drawScorecard(card) {
   const box = $("#score"), wide = box.querySelector(".wide")?.scrollLeft;
-  box.replaceChildren(el("h2", "", "Scorecard"),
-    el("p", "", "A practice round gives the team the same tasks in fresh folders and grades them on the outcome. Run one now and then to see whether the lessons help."));
+  box.replaceChildren(el("h2", "", T("Scorecard")),
+    el("p", "", T("A practice round gives the team the same tasks in fresh folders and grades them on the outcome. Run one now and then to see whether the lessons help.")));
 
-  const btn = el("button", "btn", card.running ? "Round running" : "Run practice round"), err = el("span", "err");
+  const btn = el("button", "btn", card.running ? T("Round running") : T("Run practice round")), err = el("span", "err");
   btn.disabled = card.running;
   const mock = el("input"); mock.type = "checkbox";
   mock.disabled = !config.agy_configured;
@@ -696,33 +728,34 @@ function drawScorecard(card) {
   const bar = el("div", "runbar", btn);
   if (card.running) {
     const r = card.rounds.findLast((x) => x.status === "running");
-    bar.append(pair("claude"), el("span", "hint", `${r.n} of ${card.suite.length} tasks graded`));
-  } else bar.append(el("label", "pill toggle", mock, "Mock executor"), el("span", "hint", plural(card.suite.length, "task") + " per round"));
+    bar.append(pair("claude"), el("span", "hint", T("{done} of {n} tasks graded", { done: r.n, n: card.suite.length })),
+      stopButton("/api/practice/stop", T("Stop this round. Tasks already graded are kept."), err));
+  } else bar.append(el("label", "pill toggle", mock, T("Mock executor")), el("span", "hint", N(card.suite.length, "{n} task per round", "{n} tasks per round")));
   box.append(bar, err);
 
   const rounds = card.rounds.filter((r) => r.n);
-  if (!rounds.length) { box.append(el("div", "blank", card.running ? "Results appear here as each task is graded." : "No practice rounds yet.")); return; }
+  if (!rounds.length) { box.append(el("div", "blank", card.running ? T("Results appear here as each task is graded.") : T("No practice rounds yet."))); return; }
 
   // an unfinished round would drag the comparison down
   const done = rounds.filter((r) => r.status === "finished"), last = done[done.length - 1], prev = done[done.length - 2];
   if (last) {
     const stat = (v, k, d, upIsGood, unit = "", digits = 0) => {
       const b = el("div", "stat", el("b", "", v), el("span", "", k));
-      if (d != null && Math.abs(d) >= .05) b.append(el("span", (d > 0) === upIsGood ? "better" : "worse", `${d > 0 ? "up" : "down"} ${Math.abs(d).toFixed(digits)}${unit}`));
+      if (d != null && Math.abs(d) >= .05) b.append(el("span", (d > 0) === upIsGood ? "better" : "worse", T(d > 0 ? "up {n}" : "down {n}", { n: Math.abs(d).toFixed(digits) + unit })));
       return b;
     };
     box.append(el("div", "stats",
-      stat(Math.round(last.pass_rate * 100) + "%", "passed in the latest round", prev && (last.pass_rate - prev.pass_rate) * 100, true, " points"),
-      stat(last.avg_runs.toFixed(1), "Antigravity runs per task", prev && last.avg_runs - prev.avg_runs, false, "", 1),
-      stat(last.overconfident, "wrongly thought they had passed", prev && last.overconfident - prev.overconfident, false),
-      stat(last.lessons_active, "lessons known at the start")));
+      stat(Math.round(last.pass_rate * 100) + "%", T("passed in the latest round"), prev && (last.pass_rate - prev.pass_rate) * 100, true, T(" points")),
+      stat(last.avg_runs.toFixed(1), T("Antigravity runs per task"), prev && last.avg_runs - prev.avg_runs, false, "", 1),
+      stat(last.overconfident, T("wrongly thought they had passed"), prev && last.overconfident - prev.overconfident, false),
+      stat(last.lessons_active, T("lessons known at the start"))));
     box.append(el("div", "charts",
-      barChart("Pass rate by round", done.map((r) => r.pass_rate), { max: 1, fmt: (v) => Math.round(v * 100) + "%", color: "var(--ok)" }),
-      barChart("Antigravity runs per task", done.map((r) => r.avg_runs), { max: Math.max(1, ...done.map((r) => r.avg_runs)), fmt: (v) => v.toFixed(1), color: "var(--agy)" })));
+      barChart(T("Pass rate by round"), done.map((r) => r.pass_rate), { max: 1, fmt: (v) => Math.round(v * 100) + "%", color: "var(--ok)" }),
+      barChart(T("Antigravity runs per task"), done.map((r) => r.avg_runs), { max: Math.max(1, ...done.map((r) => r.avg_runs)), fmt: (v) => v.toFixed(1), color: "var(--agy)" })));
   }
 
-  const head = el("tr", "", el("th", "", "Task"));
-  rounds.forEach((r, i) => { const th = el("th", "", `Round ${i + 1}`); th.title = (r.label ? r.label + ", " : "") + new Date(r.started_at * 1000).toLocaleString(); head.append(th); });
+  const head = el("tr", "", el("th", "", T("Task")));
+  rounds.forEach((r, i) => { const th = el("th", "", T("Round {n}", { n: i + 1 })); th.title = (r.label ? r.label + ", " : "") + new Date(r.started_at * 1000).toLocaleString(locale()); head.append(th); });
   const t = el("table", "matrix", head), titles = Object.fromEntries(card.suite.map((x) => [x.id, x.title]));
   for (const pid of card.practice_ids) {
     const tr = el("tr", "", el("td", "", titles[pid] || pid));
@@ -732,7 +765,7 @@ function drawScorecard(card) {
         const a = el(x.task_id ? "a" : "span", "", statusIcon(x.passed ? "succeeded" : "failed"), x.runs);
         if (x.task_id) a.href = "#task=" + x.task_id;
         a.title = x.notes || "";
-        a.setAttribute("aria-label", `${x.passed ? "Passed" : "Failed"}, ${plural(x.runs, "run")}`);
+        a.setAttribute("aria-label", comma([x.passed ? T("Passed") : T("Failed"), T("{n} runs", { n: x.runs })]));
         td.append(a);
       }
       tr.append(td);
@@ -740,7 +773,7 @@ function drawScorecard(card) {
     t.append(tr);
   }
   const scroll = el("div", "wide", t);
-  box.append(el("h3", "grid-h", "Results by task"), scroll, el("p", "fine", "The number is how many Antigravity runs it took. Click a result to open that task."));
+  box.append(el("h3", "grid-h", T("Results by task")), scroll, el("p", "fine", T("The number is how many Antigravity runs it took. Click a result to open that task.")));
   scroll.scrollLeft = wide ?? scroll.scrollWidth;  // newest round in view
 }
 
@@ -758,7 +791,7 @@ function fields() {
   for (const [id, name] of [["cwd", "Folder"], ["verify", "Verify"]]) {
     const v = $("#" + id).value.trim(), b = $("#b-" + id);
     b.classList.toggle("set", !!v);
-    b.querySelector("span").textContent = v ? (id === "cwd" ? base(v) : v) : name;
+    b.querySelector("span").textContent = v ? (id === "cwd" ? base(v) : v) : T(name);
   }
 }
 function openField(id, open) {
@@ -775,7 +808,7 @@ $("#newtask").onsubmit = async (ev) => {
   ev.preventDefault();
   const err = $("#formerr"), cwd = $("#cwd").value.trim(), verify = $("#verify").value.trim();
   if ($("#go").disabled) return;
-  if (verify && !cwd) { err.textContent = "The verify command needs a folder to run in. Choose one first."; openField("cwd", true); return; }
+  if (verify && !cwd) { err.textContent = T("The verify command needs a folder to run in. Choose one first."); openField("cwd", true); return; }
   $("#go").disabled = true; err.textContent = "";
   try {
     const { task_id } = await api("/api/tasks", { goal: goal.value.trim(), cwd: cwd || null, verify, mock: $("#mock").checked });
@@ -784,12 +817,37 @@ $("#newtask").onsubmit = async (ev) => {
     location.hash = "task=" + task_id;
   } catch (e) {
     err.textContent = problem(e);
-    if (/directory does not exist/i.test(err.textContent)) openField("cwd", true);
+    if (/directory does not exist/i.test(e.message)) openField("cwd", true);
   }
   ready();
 };
 
 // ---- start --------------------------------------------------------------------------
+function speak(next) {
+  lang = next;
+  document.documentElement.lang = lang === "zh" ? "zh-Hant" : "en";
+  // data-t names what to translate in index.html; the English original is kept on first use
+  for (const e of document.querySelectorAll("[data-t]")) for (const what of e.dataset.t.split(" ")) {
+    const key = "en" + what.replace(/\W/g, "");
+    e.dataset[key] ??= what === "text" ? e.textContent : e.getAttribute(what);
+    if (what === "text") e.textContent = T(e.dataset[key]); else e.setAttribute(what, T(e.dataset[key]));
+  }
+  $("#lang").textContent = lang === "zh" ? "English" : "繁體中文";
+  fields();
+  if (config) drawConfig();
+}
+$("#lang").onclick = () => {
+  const at = $("#scroller").scrollTop;
+  speak(lang === "zh" ? "en" : "zh");
+  store.set("lang", lang);
+  for (const k in drawn) delete drawn[k];  // draw everything again in the new language
+  if (cur) { cur.blocks.clear(); $("#task").replaceChildren(); }
+  heading(); drawTasks();
+  if (page === "task" && cur.task) drawTask();
+  $("#scroller").scrollTop = at;
+  refresh();
+};
+speak(store.get("lang") || (/^zh/i.test(navigator.language) ? "zh" : "en"));
 if (narrow() || store.get("sidebar") === "0") $("#app").classList.add("side-off");
 addEventListener("hashchange", route);
 route();

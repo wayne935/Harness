@@ -20,59 +20,60 @@
   <symbol id="i-check" viewBox="0 0 20 20"><path d="m4.5 10.5 3.75 3.75 7.25-8.5"/></symbol>
   <symbol id="i-x" viewBox="0 0 20 20"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></symbol>
   <symbol id="i-pause" viewBox="0 0 20 20"><path d="M7.25 5v10M12.75 5v10"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/></symbol>
   <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 15.75V4.5M5 9.25l5-5 5 5"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 20 20"><path d="m7.5 5 5 5-5 5"/></symbol>
   <symbol id="i-copy" viewBox="0 0 20 20"><rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5.5a2 2 0 0 0-2-2H5.5a2 2 0 0 0-2 2V11a2 2 0 0 0 2 2H7"/></symbol>
 </svg>
 
 <div class="app" id="app">
-  <aside class="sidebar" id="sidebar" aria-label="Navigation">
+  <aside class="sidebar" id="sidebar" data-t="aria-label" aria-label="Navigation">
     <div class="side-top">
       <a class="brand" href="#new">Harness</a>
-      <button class="icon-btn" id="side-close" aria-label="Close sidebar" title="Close sidebar (Ctrl+B)"><svg class="i"><use href="#i-sidebar"/></svg></button>
+      <button class="icon-btn" id="side-close" data-t="aria-label title" aria-label="Close sidebar" title="Close sidebar (Ctrl+B)"><svg class="i"><use href="#i-sidebar"/></svg></button>
     </div>
     <nav>
-      <a class="nav" data-page="home" href="#new"><svg class="i"><use href="#i-plus"/></svg>New task</a>
-      <a class="nav" data-page="lessons" href="#lessons"><svg class="i"><use href="#i-book"/></svg>Lessons</a>
-      <a class="nav" data-page="score" href="#scorecard"><svg class="i"><use href="#i-chart"/></svg>Scorecard</a>
+      <a class="nav" data-page="home" href="#new"><svg class="i"><use href="#i-plus"/></svg><span data-t="text">New task</span></a>
+      <a class="nav" data-page="lessons" href="#lessons"><svg class="i"><use href="#i-book"/></svg><span data-t="text">Lessons</span></a>
+      <a class="nav" data-page="score" href="#scorecard"><svg class="i"><use href="#i-chart"/></svg><span data-t="text">Scorecard</span></a>
     </nav>
     <div class="recents" id="tasks"></div>
-    <div class="side-foot" id="cfg"></div>
+    <div class="side-foot"><div class="cfg" id="cfg"></div><button class="lang" id="lang"></button></div>
   </aside>
   <div class="scrim" id="scrim"></div>
 
   <div class="main">
     <header class="topbar">
-      <button class="icon-btn" id="side-open" aria-label="Open sidebar" title="Open sidebar (Ctrl+B)"><svg class="i"><use href="#i-sidebar"/></svg></button>
+      <button class="icon-btn" id="side-open" data-t="aria-label title" aria-label="Open sidebar" title="Open sidebar (Ctrl+B)"><svg class="i"><use href="#i-sidebar"/></svg></button>
       <h1 id="title"></h1>
-      <button class="icon-btn" id="panel-btn" aria-label="Task overview" title="Task overview"><svg class="i"><use href="#i-panel"/></svg></button>
+      <button class="icon-btn" id="panel-btn" data-t="aria-label title" aria-label="Task overview" title="Task overview"><svg class="i"><use href="#i-panel"/></svg></button>
     </header>
-    <div class="offline" id="offline" role="status" hidden>Can't reach the harness. Start it again with <code>harness serve</code>; this page reconnects by itself.</div>
+    <div class="offline" id="offline" role="status" hidden><span data-t="text">Can't reach the harness. This page reconnects by itself once you start it again with:</span> <code>harness serve</code></div>
 
     <div class="scroller" id="scroller">
       <section class="home" id="home">
-        <h2 class="greeting"><svg class="pair" viewBox="0 0 32 32" aria-hidden="true"><path d="M10 21 22 11"/><circle class="c" cx="10" cy="21" r="6"/><circle class="a" cx="22" cy="11" r="6"/></svg>What should the team work on?</h2>
+        <h2 class="greeting"><svg class="pair" viewBox="0 0 32 32" aria-hidden="true"><path d="M10 21 22 11"/><circle class="c" cx="10" cy="21" r="6"/><circle class="a" cx="22" cy="11" r="6"/></svg><span data-t="text">What should the team work on?</span></h2>
         <form class="composer" id="newtask">
-          <textarea id="goal" rows="2" aria-label="Task" placeholder="Describe the result you want" required></textarea>
+          <textarea id="goal" data-t="aria-label placeholder" rows="2" aria-label="Task" placeholder="Describe the result you want" required></textarea>
           <div class="field" id="f-cwd" hidden>
-            <label for="cwd">Folder</label>
+            <label for="cwd" data-t="text">Folder</label>
             <input type="text" id="cwd" list="folders" placeholder="~/projects/demo" autocomplete="off" spellcheck="false">
             <datalist id="folders"></datalist>
           </div>
           <div class="field" id="f-verify" hidden>
-            <label for="verify">Verify with</label>
+            <label for="verify" data-t="text">Verify with</label>
             <input type="text" id="verify" placeholder="python -m pytest -q" autocomplete="off" spellcheck="false">
           </div>
           <div class="tools">
-            <button type="button" class="pill" id="b-cwd" aria-expanded="false" title="The folder the team works in"><svg class="i"><use href="#i-folder"/></svg><span>Folder</span></button>
-            <button type="button" class="pill" id="b-verify" aria-expanded="false" title="A command that must exit 0 for the task to pass"><svg class="i"><use href="#i-check"/></svg><span>Verify</span></button>
-            <label class="pill toggle" title="Use a stand-in for Antigravity that changes nothing"><input type="checkbox" id="mock">Mock executor</label>
+            <button type="button" class="pill" id="b-cwd" data-t="title" aria-expanded="false" title="The folder the team works in"><svg class="i"><use href="#i-folder"/></svg><span>Folder</span></button>
+            <button type="button" class="pill" id="b-verify" data-t="title" aria-expanded="false" title="A command that must exit 0 for the task to pass"><svg class="i"><use href="#i-check"/></svg><span>Verify</span></button>
+            <label class="pill toggle" data-t="title" title="Use a stand-in for Antigravity that changes nothing"><input type="checkbox" id="mock"><span data-t="text">Mock executor</span></label>
             <span class="model" id="model"></span>
-            <button class="send" id="go" aria-label="Start task" title="Start task (Enter)" disabled><svg class="i"><use href="#i-up"/></svg></button>
+            <button class="send" id="go" data-t="aria-label title" aria-label="Start task" title="Start task (Enter)" disabled><svg class="i"><use href="#i-up"/></svg></button>
           </div>
         </form>
         <p class="form-err" id="formerr" role="alert"></p>
-        <p class="note" id="agy-note" hidden>Antigravity isn't connected, so tasks run with a stand-in that changes nothing. To connect it, set <code>agy_bridge_command</code> in <code>harness.toml</code> and restart.</p>
+        <p class="note" id="agy-note" hidden><span data-t="text">Antigravity isn't connected, so tasks run with a stand-in that changes nothing. To connect it, set this in harness.toml and restart:</span> <code>agy_bridge_command</code></p>
       </section>
       <section class="thread" id="task" hidden></section>
       <section class="page" id="lessons" hidden></section>
@@ -80,9 +81,10 @@
     </div>
   </div>
 
-  <aside class="panel" id="panel" aria-label="Task overview" hidden></aside>
+  <aside class="panel" id="panel" data-t="aria-label" aria-label="Task overview" hidden></aside>
 </div>
 
+<script src="/static/zh.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
