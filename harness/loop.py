@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 
 from . import checks as checklib
-from . import evidence, learning, limits, sources
+from . import briefing, evidence, learning, limits, sources
 from .config import Settings
 from .executor import ExecResult, Executor
 from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
@@ -302,7 +302,7 @@ class Harness:
         if proposal.kind == "atomic":
             res = await self._probe(task_id, nid, goal, proposal, cwd, whole_task=depth == 0 or repair)
         else:
-            res = await self._split(task_id, nid, goal, proposal, depth, cwd, past)
+            res = await self._split(task_id, nid, goal, proposal, depth, cwd, past, context)
         self.store.finish_node(nid, "succeeded" if res.passed else "failed", res.result)
         return res
 
@@ -354,10 +354,13 @@ class Harness:
                         "it must exit 0.")
         if self._decisions and depth > 0:
             context += f"\n{self._decisions}"
+        folder = await asyncio.to_thread(briefing.overview, cwd)
+        if folder:
+            context += f"\n\n{folder}"
         return await self._ask(task_id, node, self.orch.propose, goal, context, depth, self.s.max_depth,
                                self.s.max_subtasks, lessons=lessons, **({"ask": True} if ask else {}))
 
-    async def _split(self, task_id, node, goal, proposal, depth, cwd, past) -> NodeResult:
+    async def _split(self, task_id, node, goal, proposal, depth, cwd, past, context="") -> NodeResult:
         """Recurse into the sub-goals, replanning when one fails, then Compose."""
         # What a resumed task already did, taken in order. Empty for a fresh one.
         old_nodes = [n for n in self.store.nodes(task_id) if n["parent_id"] == node and n["kind"] != "repair"]
@@ -389,12 +392,10 @@ class Harness:
             stopped = gave_up = False
             while plan:
                 sub = plan.pop(0)
-                sibling_notes = "\n".join(
-                    f"- {c.goal}: {'passed' if c.passed else 'FAILED'} - {c.result[:500]}" for c in children
-                )
-                sub_context = f"Parent goal: {goal}\nApproach: {proposal.approach}\n" + (
-                    f"Earlier sub-goal results:\n{sibling_notes}" if children else ""
-                )
+                sub_context = (f"{context}\n\n" if context else "") + f"Parent goal: {goal}\nApproach: {proposal.approach}\n"
+                if children:
+                    sub_context += ("Earlier sub-goal results (the executor hasn't seen these; put what it needs into its "
+                                    f"instructions):\n{briefing.handover(self.store, task_id, node, children)}")
                 res = await self._solve(task_id, node, sub, sub_context, depth + 1, cwd,
                                         node=old_nodes.pop(0) if old_nodes else None)
                 children.append(res)
@@ -531,7 +532,7 @@ class Harness:
             log("harness", "probe_send", {"attempt": attempt, "follow_up": st.feedback})
             out = await self.exec.follow_up(st.session_id, st.feedback, cwd)
         else:
-            prompt = proposal.instructions
+            prompt = proposal.instructions + briefing.criteria(proposal.success_criteria)
             if st.feedback:
                 prompt += f"\n\nA previous attempt fell short. Feedback:\n{st.feedback}"
             log("harness", "probe_send", {"attempt": attempt, "prompt": prompt})

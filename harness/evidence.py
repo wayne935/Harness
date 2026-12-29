@@ -39,12 +39,12 @@ PRIVATE = (".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_
 NEW_GROUP = {} if os.name == "nt" else {"start_new_session": True}
 
 
-def _private(rel: str) -> bool:
+def private(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1].lower()
     return any(fnmatch.fnmatch(name, p) for p in PRIVATE)
 
 
-def _text(path: Path) -> str | None:
+def read_text(path: Path) -> str | None:
     """A file's text, or None if it is binary, too big, unreadable or a link."""
     try:
         if path.is_symlink() or path.stat().st_size > MAX_TEXT:
@@ -59,11 +59,11 @@ def read_texts(root: str | Path, snap: Snapshot) -> dict[str, str]:
     """Text of the files in a snapshot, so later changes can be shown as diffs."""
     out, used = {}, 0
     for rel, (size, _) in snap.items():
-        if size > MAX_TEXT or _private(rel):
+        if size > MAX_TEXT or private(rel):
             continue
         if used + size > MAX_BASELINE:
             break
-        text = _text(Path(root, rel))
+        text = read_text(Path(root, rel))
         if text is not None:
             out[rel] = text
             used += size
@@ -89,7 +89,7 @@ def collect(root: str | Path, before: Snapshot, after: Snapshot, texts: dict[str
 
     left, unshown = TOTAL, []
     for p in added + modified:
-        body = None if _private(p) else _text(Path(root, p))
+        body = None if private(p) else read_text(Path(root, p))
         if body is None or left <= 0:
             unshown.append(p)
             continue

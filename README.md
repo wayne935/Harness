@@ -15,6 +15,7 @@ It follows a two-level recursion. The names come from Google's [Harness²](https
 - **Level 1, task-level recursion: Propose → Probe → Compose** (built, step 1)
   - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
   - **Probe:** Antigravity attempts an atomic goal through the agy-bridge MCP server. Claude checks the output against success criteria and, if it falls short, sends targeted feedback as a follow-up in the same Antigravity session. Up to `HARNESS_MAX_ATTEMPTS` tries.
+  - **Briefing:** before Claude plans, the harness shows it the file names in the working folder, the project's rules (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`) and the start of the README, plus what earlier steps found and which files they changed. Antigravity gets the success criteria along with its instructions.
   - **Evidence:** Claude doesn't have to take Antigravity's word for it. After every run the harness compares the working folder with how it was before the step, and gives Claude the list of added, modified and deleted files with diffs, plus the result of your **verify command** if you set one (see [Verify, pause and resume](#verify-pause-and-resume)).
   - **Sources:** when a step's facts need sources (research, comparisons), the harness opens the pages the answer cites and Claude judges each important statement against its page, so a link that opens but says something else is caught (see [Checking cited sources](#checking-cited-sources)).
   - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
@@ -341,7 +342,7 @@ harness resume <task_id> --force                        # ...still marked runnin
 - **Pause:** if Claude can't be reached (for example, a usage limit), if Antigravity errors twice in a row, or if you press Ctrl+C, the task becomes `paused` instead of failed. Short-lived Claude errors are retried first.
 - **After a usage limit:** Claude's message says when the limit resets. A task started with **Don't wait for me** (or `--auto-resume`) carries on by itself a couple of minutes later, as long as `harness serve` is running and the computer is awake; after sleep it carries on when it wakes. This is off otherwise, because it uses up your new allowance. A paused task shows the time, and one click turns it on or off for that task. Antigravity limits and practice rounds don't resume by themselves; a practice round that hits a limit stops and isn't compared with full rounds.
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
-- **What Claude sees:** diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
+- **What Claude sees:** before planning, up to 200 file names, the project's rules files and the README, all shortened if long. When checking, diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
 
 ## Checking cited sources
 
@@ -445,6 +446,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
+| `harness/briefing.py` | What each side is told before it works: the folder and its rules, earlier results, the success criteria |
 | `harness/sources.py` | Opens cited public web pages and settles which statements they back |
 | `harness/limits.py` | Reads when a Claude usage limit resets |
 | `harness/store.py` | SQLite schema and read/write helpers |
