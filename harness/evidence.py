@@ -17,6 +17,7 @@ import difflib
 import fnmatch
 import locale
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -108,6 +109,28 @@ def collect(root: str | Path, before: Snapshot, after: Snapshot, texts: dict[str
     if unshown:
         lines += ["", "Content not shown (binary, private or too large): " + ", ".join(unshown[:MAX_LISTED])]
     return {"added": added, "modified": modified, "deleted": deleted, "text": "\n".join(lines)}
+
+
+# Files that decide whether a verify command passes: tests, their data and the settings of test tools.
+_TEST_DIRS = {"test", "tests", "testing", "spec", "specs", "__tests__", "__snapshots__", "fixtures", "testdata"}
+_TEST_FILES = ("test_*", "*_test.*", "*.test.*", "*.spec.*", "*_spec.*", "*tests.*", "*test.java", "*test.kt", "*test.cs", "test.*",
+               "tests.*", "conftest.py", "pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "pyproject.toml", "package.json",
+               "makefile", "*.mk", "justfile", "cmakelists.txt", "jest.config.*", "vitest.config.*", "playwright.config.*",
+               "karma.conf.*", ".mocharc*", "sitecustomize.py")
+
+
+def judges(files: list[str], command: str) -> list[str]:
+    """Those of `files` that have a say in whether the verify command passes. Whoever changed one of
+    them has marked their own work. Errs on the side of naming too many."""
+    named = command.replace("\\", "/").lower()
+    out = []
+    for f in files:
+        *dirs, name = f.lower().split("/")
+        if _TEST_DIRS & set(dirs) or any(fnmatch.fnmatch(name, p) for p in _TEST_FILES) \
+                or re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", named) \
+                or (name.endswith(".py") and re.search(rf"-m\s+([\w.]+\.)?{re.escape(name[:-3])}(?![\w-])", named)):
+            out.append(f)
+    return out
 
 
 def _share(sizes: list[int]) -> int:

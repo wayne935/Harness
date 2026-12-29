@@ -189,7 +189,7 @@ class MockExecutor:
 
 
 def alone(options: dict) -> str | None:
-    """Who does the whole task alone, "claude" or "antigravity". None for the team (and for dry runs)."""
+    """Who does the whole task alone, "claude" or "antigravity". None for the team, "auto" and dry runs."""
     who = options.get("who")
     return who if who in ("claude", "antigravity") and not options.get("mock") else None
 

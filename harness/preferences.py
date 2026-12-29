@@ -22,7 +22,7 @@ from pathlib import Path
 from .config import Settings
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-EDITABLE = ("model", "effort", "agy_model", "learn", "check_sources", "restore_points")
+EDITABLE = ("model", "effort", "agy_model", "learn", "check_sources", "restore_points", "direct_first")
 
 
 class PreferenceError(ValueError):
@@ -44,7 +44,7 @@ def current(settings: Settings) -> dict:
 
 
 def _valid(name: str, value):
-    if name in ("learn", "check_sources", "restore_points"):
+    if name in ("learn", "check_sources", "restore_points", "direct_first"):
         if isinstance(value, bool):
             return value
     elif name == "effort":

@@ -186,7 +186,7 @@ You can watch all of these live on the dashboard, and start tasks and practice r
 
 ### Usage limits
 
-With a subscription, every Claude step (Propose, each check, Compose, Reflect, research grading) is a Claude Code call that counts toward your plan's usage limits, and Antigravity runs count toward yours there. A full practice round makes dozens of Claude calls. To use less, pick a lower effort or Sonnet in the dashboard's **Settings**, give small clear tasks to Antigravity alone (no Claude calls), and run a few practice tasks with `--only`.
+With a subscription, every Claude step (Propose, each check, Compose, Reflect, research grading) is a Claude Code call that counts toward your plan's usage limits, and Antigravity runs count toward yours there. A full practice round makes dozens of Claude calls. To use less, pick a lower effort or Sonnet in the dashboard's **Settings**, give small tasks a verify command so they can go straight to Antigravity, and run a few practice tasks with `--only`.
 
 ### Troubleshooting
 
@@ -379,14 +379,30 @@ The server only listens on `127.0.0.1`. Because starting a task gives an agent s
 
 | Choice | What happens |
 |---|---|
-| **Both together** | The normal way: Claude plans and checks, Antigravity does the work. |
+| **Automatic** | The usual choice. A small task with a verify command goes [straight to Antigravity](#small-tasks-go-straight-to-antigravity), and Claude steps in only when needed. Any other task works like Both together. |
+| **Both together** | Claude always plans and checks, Antigravity does the work. |
 | **Claude alone** | Claude Code does the task itself in the folder, with your own skills, plugins and `CLAUDE.md`. |
 | **Antigravity alone** | Your words go straight to Antigravity. No Claude calls at all. |
 | **Test run** | Only tests that the harness runs. Claude plans and checks, but nobody does the work, so there is no real result. |
 
 With one of them alone there is no plan, no second opinion, and no lesson afterwards. Lessons you already have are passed on, automatic checks and your verify command still run (a failure goes back to be fixed), and the task can be undone. Without a verify command, "succeeded" only means that it finished.
 
-Claude alone runs in Claude Code's auto mode, which reviews each action and blocks risky ones because nobody is there to approve them. It may take as long as `agy_timeout` per run. The choice applies to one task; on the command line it is `--who claude` or `--who antigravity`.
+Claude alone runs in Claude Code's auto mode, which reviews each action and blocks risky ones because nobody is there to approve them. It may take as long as `agy_timeout` per run. The choice applies to one task; on the command line it is `--who team`, `--who claude` or `--who antigravity`.
+
+### Small tasks go straight to Antigravity
+
+A task on **Automatic** with a verify command, and a description under about 4,000 characters (half that in Chinese), starts without a plan from Claude. The harness runs your verify command before the work and again after it, and decides from that. It never takes Antigravity's word for it:
+
+| Verify command after the work | What happens |
+|---|---|
+| Fails, or Antigravity runs out of time | Claude takes over: it sees what was tried and what went wrong, and plans the rest |
+| Passes, it failed before, and Antigravity left the tests alone | Done, without any Claude call |
+| Passes, but Antigravity changed tests or their settings | Claude checks the work, because Antigravity can't mark its own |
+| Passes, but it also passed before the work | Claude checks the work, because passing doesn't show the goal is met |
+
+What your tests don't cover goes unseen when Claude isn't asked, and the result says so. Claude also doesn't ask questions first, and it only looks for lessons when something had to be corrected. Choose **Both together** (`--who team`) for a task you want planned and checked, or turn this off in Settings (`direct_first = false`).
+
+Every task page shows under **How it was done** which way the task went and why, who accepted the result, and how often Claude and Antigravity were used and for how long.
 
 ### Settings on the dashboard
 
@@ -442,6 +458,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `check_sources` | `HARNESS_CHECK_SOURCES` | `true` | Open the pages a research answer cites and check that they say so |
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
+| `direct_first` | `HARNESS_DIRECT_FIRST` | `true` | Small tasks with a verify command [go straight to Antigravity](#small-tasks-go-straight-to-antigravity) |
 | `restore_points` | `HARNESS_RESTORE_POINTS` | `true` | Save the folder before a task changes it, so the task can be undone |
 | `recall_limit` | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
 | `workspaces` | `HARNESS_WORKSPACES` | `.harness/workspaces` | Where practice rounds create task folders |

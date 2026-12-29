@@ -120,6 +120,11 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
             lines.append(f"{ind}SOURCES #{p['attempt']}: " + ", ".join(f"{k} {v}" for v, k in n.items()))
         elif ph == "verify":
             lines.append(f"{ind}VERIFY COMMAND {p['command']}: {'PASS' if p['passed'] else 'FAIL - ' + p['output'][-500:]}")
+        elif ph == "precheck":
+            lines.append(f"{ind}WENT STRAIGHT TO THE EXECUTOR, without a plan. Verify command before the work: "
+                         f"{'PASS' if p['passed'] else 'FAIL'}")
+        elif ph == "takeover":
+            lines.append(f"{ind}CLAUDE TOOK OVER ({p['why']}): {p['problem'][-500:]}")
         elif ph == "replan":
             lines.append(f"{ind}REPLAN ({p['action']}): {p['reason']} | because: {p['problem'][:300]}")
             lines += [f"{ind}  new sub-goal: {s}" for s in p["subgoals"]]

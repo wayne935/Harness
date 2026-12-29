@@ -110,6 +110,16 @@ CREATE TABLE IF NOT EXISTS task_lessons (
     lesson_id TEXT NOT NULL,
     PRIMARY KEY (task_id, lesson_id)
 );
+-- Every call to Claude, Antigravity run and verify command of a task, with how long it took
+CREATE TABLE IF NOT EXISTS calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    who TEXT NOT NULL,             -- claude | antigravity | mock | verify
+    what TEXT NOT NULL,            -- propose | check | replan | compose | reflect | grade | work | verify
+    seconds REAL NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calls_task ON calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_nodes_task ON nodes(task_id);
 -- Lessons promoted into automatic checks (see checks.py)
 CREATE TABLE IF NOT EXISTS checks (
@@ -345,6 +355,22 @@ class Store:
             (task_id, node_id, time.time(), actor, phase, json.dumps(payload, ensure_ascii=False, default=str)),
         )
         self.conn.commit()
+
+    def add_call(self, task_id: str, who: str, what: str, seconds: float) -> None:
+        self.conn.execute("INSERT INTO calls (task_id, who, what, seconds, ts) VALUES (?, ?, ?, ?, ?)",
+                          (task_id, who, what, seconds, time.time()))
+        self.conn.commit()
+
+    def usage(self, task_id: str) -> dict:
+        """What a task used so far: {who: {calls, seconds, by: {what: calls}}}. Empty for tasks from before this was counted."""
+        out: dict = {}
+        for r in self.conn.execute("SELECT who, what, COUNT(*) AS n, SUM(seconds) AS s FROM calls WHERE task_id = ? "
+                                   "GROUP BY who, what ORDER BY MIN(id)", (task_id,)):
+            u = out.setdefault(r["who"], {"calls": 0, "seconds": 0.0, "by": {}})
+            u["calls"] += r["n"]
+            u["seconds"] = round(u["seconds"] + r["s"], 1)
+            u["by"][r["what"]] = r["n"]
+        return out
 
     # --- reads (used by the CLI now, the dashboard later) -------------------
     def task(self, task_id: str) -> dict | None:
