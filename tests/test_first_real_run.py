@@ -88,7 +88,7 @@ def test_only_changed_files_that_are_not_private_can_be_asked_for(tmp_path, want
 
 def test_every_file_gets_a_share_of_the_evidence(tmp_path):
     for i in range(12):
-        (tmp_path / f"f{i:02}.py").write_text(f"# file {i}\n" + "y = 2\n" * 5000)
+        (tmp_path / f"f{i:02}.py").write_text(f"# file {i}\n" + "y = 2\n" * 5000, newline="\n")
     (tmp_path / "small.py").write_text("tiny = True\n")
     text = evidence.collect(tmp_path, {}, snapshot(tmp_path), {})["text"]
     assert all(f"# file {i}\n" in text for i in range(12)) and "tiny = True" in text
