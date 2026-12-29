@@ -18,7 +18,7 @@ def test_every_text_is_translated():
     used = set(re.findall(r"\bT\(" + STRING, app))
     for one, many in re.findall(r"\bN\([^\"]*?" + STRING + ", " + STRING, app):
         used |= {one, many}
-    for name in ("STATUS_WORD", "WHO_NAME", "HIST"):  # tables whose values go through T()
+    for name in ("STATUS_WORD", "WHO_NAME", "HIST", "EFFORT"):  # tables whose values go through T()
         used |= set(re.findall(STRING, re.search(rf"const {name} = \{{(.*?)\}};", app).group(1)))
     used |= set(re.findall(STRING, re.search(r'\[\["add".*?\]\]', app).group())) - {
         "add", "reinforce", "revise", "retire", "promote", "demote"}

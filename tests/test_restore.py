@@ -322,7 +322,7 @@ def test_undo_needs_the_folder_to_itself(store, ws):
 # --- the ways to reach it ------------------------------------------------------------------
 def test_from_the_dashboard(tmp_path, ws, monkeypatch):
     s = Settings(db_path=tmp_path / "h.db", learn=False)
-    monkeypatch.setattr(srv, "MockExecutor", lambda: Editor(ws, mess))
+    monkeypatch.setattr("harness.executor.MockExecutor", lambda: Editor(ws, mess))
     before = files(ws)
     with TestClient(srv.create_app(s, Store(s.db_path), lambda: ScriptedOrchestrator([True]))) as c:
         hold = c.app.state.store.create_task("in the way", str(ws))

@@ -26,6 +26,10 @@ Automatic checks (see `checks.py`) gate every Probe: after each executor run
 the harness runs the rules that apply, and a failure goes straight back to the
 executor without asking Claude.
 
+A task can also be given to Claude or Antigravity alone. Then there is one step, passed on in the
+user's own words: no plan, no second opinion and no reflection, so Antigravity alone uses no Claude
+calls. Recalled lessons, automatic checks, the verify command and restore points still apply.
+
 Every step is written to the Store, which is what the dashboard shows. It is also
 what makes a task resumable: if Claude or Antigravity can't be reached (say, a usage
 limit), the task is paused, and `resume_task` walks the same code again, taking every
@@ -43,16 +47,11 @@ from dataclasses import dataclass
 from . import checks as checklib
 from . import briefing, evidence, learning, limits, restore, sources
 from .config import Settings
-from .executor import ExecResult, Executor
+from .executor import ExecResult, Executor, alone
 from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
 from .store import FolderBusy, Store
 
 MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
-
-# Claude errors where trying again in a few seconds can't help
-_NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|oauth|/login|declined",
-                       re.IGNORECASE)
-
 
 _SIGN_IN = re.compile(r"not logged in|invalid api key|authentication|oauth|please run /login", re.IGNORECASE)
 
@@ -93,15 +92,16 @@ class ProbeState:
 
 
 class Harness:
-    def __init__(self, settings: Settings, store: Store, orchestrator: Orchestrator, executor: Executor):
+    def __init__(self, settings: Settings, store: Store, orchestrator: Orchestrator | None, executor: Executor):
         self.s = settings
         self.store = store
-        self.orch = orchestrator
+        self.orch = orchestrator  # not needed for a task one of them does alone
         self.exec = executor
         self._goal = ""  # the task's top-level goal; checks match against it
         self._verify = ""  # the task's verify command
         self._pages: dict[str, sources.Page] = {}  # cited pages already opened
         self._questions = "off"  # what to do with Claude's questions: ask | assume | off
+        self._alone: str | None = None  # "claude" or "antigravity" if one of them does the whole task
         self._decisions = ""  # the user's answers (or the assumed ones), as text for every plan
 
     async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None,
@@ -128,7 +128,9 @@ class Harness:
         task = self.store.task(task_id)
         goal, cwd = task["goal"], task["cwd"]
         self._goal, self._verify = goal, (task["options"].get("verify") or "") if cwd else ""
-        self._questions = task["options"].get("questions") or "off"
+        self._alone = alone(task["options"])
+        self._questions = "off" if self._alone else task["options"].get("questions") or "off"
+        self.store.set_option(task_id, "models", {"claude": self.s.model, "antigravity": self.s.agy_model})
         # also for a task resumed after its first step finished, for example in the middle of a repair
         given = next((e["payload"] for e in self.store.events(task_id) if e["phase"] == "answers"), None)
         self._decisions = _decisions(given) if given else ""
@@ -201,10 +203,12 @@ class Harness:
 
     async def learn(self, task_id: str, passed: bool, ctx: dict | None = None) -> None:
         """Level 2: score recalled lessons, then Reflect -> Update. Never fails the task."""
+        if self._alone and not self._verify:
+            return  # nobody checked the result, so it says nothing about the lessons
         retired = learning.score_recalled(self.store, task_id, passed)
         if retired:
             self.store.log(task_id, None, "harness", "auto_retire", {"lessons": retired})
-        if not self.s.learn:
+        if not self.s.learn or self._alone:
             return
         try:
             task = self.store.task(task_id)
@@ -231,7 +235,7 @@ class Harness:
             try:
                 return await fn(*args, **kw)
             except Exception as e:
-                if i >= self.s.claude_retries or _NO_RETRY.search(str(e)):
+                if i >= self.s.claude_retries or limits.NO_RETRY.search(str(e)):
                     raise
                 delay = self.s.retry_delay * 4 ** i
                 self.store.log(task_id, node, "harness", "retry", {"error": f"{type(e).__name__}: {e}"[:1000], "delay": delay})
@@ -294,9 +298,12 @@ class Harness:
         proposal = next((Proposal.model_validate(e["payload"]) for e in reversed(past) if e["phase"] == "propose"), None)
         ask = depth == 0 and self._questions != "off"
         if proposal is None:
-            proposal = preset or await self._propose(task_id, nid, goal, context, depth, cwd, ask)
+            if self._alone:
+                proposal = self._direct(task_id, nid, goal, cwd)
+            else:
+                proposal = preset or await self._propose(task_id, nid, goal, context, depth, cwd, ask)
             # log first: a node whose kind is set always has its proposal in the log
-            self.store.log(task_id, nid, "harness" if preset else "orchestrator", "propose", proposal.model_dump())
+            self.store.log(task_id, nid, "harness" if preset or self._alone else "orchestrator", "propose", proposal.model_dump())
         if ask:
             goal, proposal = await self._settle(task_id, nid, goal, context, cwd, proposal)
         if node is None or node["kind"] is None:
@@ -338,8 +345,19 @@ class Harness:
     def _events(self, task_id, node) -> list[dict]:
         return [e for e in self.store.events(task_id) if e["node_id"] == node]
 
-    async def _propose(self, task_id, node, goal, context, depth, cwd, ask=False) -> Proposal:
-        # --- Recall (Level 2 feeding Level 1) -----------------------------------
+    def _direct(self, task_id, node, goal, cwd) -> Proposal:
+        """The whole task as one step in the user's own words, for whoever does it alone."""
+        text, lessons = goal, self._recall(task_id, node, goal, cwd)
+        if lessons:
+            text += f"\n\nLessons from past tasks. Follow the ones that fit:\n{lessons}"
+        if self._verify:
+            text += f"\n\nWhen you are done, `{self._verify}` is run in the working folder; it must exit 0."
+        if not cwd:
+            text += "\n\nThere is no working folder: give the whole result in your answer."
+        return Proposal(approach="", kind="atomic", instructions=text, success_criteria=[], subgoals=[])
+
+    def _recall(self, task_id, node, goal, cwd) -> str:
+        """Level 2 feeding Level 1: the lessons and automatic checks that fit this goal, as text."""
         recalled = learning.recall(self.store, goal, self.s.recall_limit)
         if recalled:
             for les in recalled:
@@ -350,8 +368,12 @@ class Harness:
         enforced = checklib.applicable(self.store.checks("active"), self._goal, cwd)
         if enforced:
             lessons += ("\n" if lessons else "") + (
-                "These rules are enforced by automatic checks after every executor run; "
-                "include them in executor instructions:\n" + checklib.describe(enforced))
+                "These rules are enforced by automatic checks after every executor run"
+                + (":\n" if self._alone else "; include them in executor instructions:\n") + checklib.describe(enforced))
+        return lessons
+
+    async def _propose(self, task_id, node, goal, context, depth, cwd, ask=False) -> Proposal:
+        lessons = self._recall(task_id, node, goal, cwd)
         if self._verify:
             context += (f"\nWhen the whole task is done, the harness runs `{self._verify}` in the working folder; "
                         "it must exit 0.")
@@ -475,7 +497,7 @@ class Harness:
                 if out.is_error:
                     errors += 1
                     if errors >= MAX_EXEC_ERRORS:
-                        raise ExecutorUnavailable(f"Antigravity failed {errors} times in a row: {out.output[:500]}")
+                        raise ExecutorUnavailable(f"{'Claude' if self._alone == 'claude' else 'Antigravity'} failed {errors} times in a row: {out.output[:500]}")
                     continue
                 errors = 0
             out, attempt = st.pending, st.attempts
@@ -502,6 +524,12 @@ class Harness:
                     continue
                 seen.append(text + ("" if whole_task else "\n(This command is for the whole task. While other parts are "
                                     "unfinished it may fail for reasons outside this goal.)"))
+
+            if self._alone:  # the checks above are all there is
+                report = out.output.split("\n---\n[agy-bridge]")[0].strip()
+                log("harness", "check", {"attempt": attempt, "passed": True, "summary": report, "feedback": "",
+                                         "unchecked": not self._verify})
+                return NodeResult(goal, report, True)
 
             links = pages = None
             if self.s.check_sources and proposal.needs_sources:
@@ -581,7 +609,7 @@ def _decisions(answers: dict) -> str:
 
 def team_unavailable(error: Exception) -> bool:
     """Claude or Antigravity can't work now (a usage limit, a login), so the next task would end the same way."""
-    return isinstance(error, ExecutorUnavailable) or bool(_NO_RETRY.search(str(error)))
+    return isinstance(error, ExecutorUnavailable) or bool(limits.NO_RETRY.search(str(error)))
 
 
 def answer(questions: list[dict], given: list[str] | None) -> dict:

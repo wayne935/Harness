@@ -34,7 +34,7 @@ class SlowExecutor(MockExecutor):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     SlowExecutor.slow, SlowExecutor.closed = True, 0
-    monkeypatch.setattr(srv, "MockExecutor", SlowExecutor)
+    monkeypatch.setattr("harness.executor.MockExecutor", SlowExecutor)
     s = Settings(db_path=tmp_path / "h.db", workspace_root=tmp_path / "ws")
     with TestClient(srv.create_app(s, Store(s.db_path), lambda: ScriptedOrchestrator([True]))) as c:
         yield c
@@ -79,7 +79,7 @@ def test_stop_refuses_what_it_cannot_stop(client):
 
 
 def test_stopping_before_the_task_began_still_pauses_it(tmp_path, monkeypatch):
-    monkeypatch.setattr(srv, "MockExecutor", SlowExecutor)
+    monkeypatch.setattr("harness.executor.MockExecutor", SlowExecutor)
     s = Settings(db_path=tmp_path / "h.db")
     app = srv.create_app(s, Store(s.db_path), lambda: ScriptedOrchestrator([True]))
     route = {r.path: r.endpoint for r in app.routes if getattr(r, "methods", None) == {"POST"}}

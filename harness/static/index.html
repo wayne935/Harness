@@ -7,6 +7,7 @@
 <title>Harness</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M10 21 22 11' stroke='%23999' stroke-width='3'/%3E%3Ccircle cx='10' cy='21' r='7' fill='%23c96442'/%3E%3Ccircle cx='22' cy='11' r='7' fill='%234a7fd0'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("harness.theme") || ""; } catch { /* system theme */ }</script>
 </head>
 <body>
 
@@ -24,6 +25,8 @@
   <symbol id="i-stop" viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/></symbol>
   <symbol id="i-undo" viewBox="0 0 20 20"><path d="M7.5 4.5 3.75 8.25 7.5 12M4 8.25h8a4 4 0 0 1 0 8H8.5"/></symbol>
   <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 15.75V4.5M5 9.25l5-5 5 5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><path d="M3 6h7M14.5 6H17M3 14h2.5M10 14h7"/><circle cx="12.25" cy="6" r="2.25"/><circle cx="7.75" cy="14" r="2.25"/></symbol>
+  <symbol id="i-down" viewBox="0 0 20 20"><path d="m5.5 8 4.5 4.5L14.5 8"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 20 20"><path d="m7.5 5 5 5-5 5"/></symbol>
   <symbol id="i-copy" viewBox="0 0 20 20"><rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5.5a2 2 0 0 0-2-2H5.5a2 2 0 0 0-2 2V11a2 2 0 0 0 2 2H7"/></symbol>
 </svg>
@@ -40,7 +43,10 @@
       <a class="nav" data-page="score" href="#scorecard"><svg class="i"><use href="#i-chart"/></svg><span data-t="text">Scorecard</span></a>
     </nav>
     <div class="recents" id="tasks"></div>
-    <div class="side-foot"><div class="cfg" id="cfg"></div><button class="lang" id="lang"></button></div>
+    <div class="side-foot">
+      <a class="cfg" id="cfg" href="#settings"></a>
+      <div class="foot-row"><a class="nav" data-page="settings" href="#settings"><svg class="i"><use href="#i-gear"/></svg><span data-t="text">Settings</span></a><button class="lang" id="lang"></button></div>
+    </div>
   </aside>
   <div class="scrim" id="scrim"></div>
 
@@ -57,36 +63,34 @@
         <h2 class="greeting"><svg class="pair" viewBox="0 0 32 32" aria-hidden="true"><path d="M10 21 22 11"/><circle class="c" cx="10" cy="21" r="6"/><circle class="a" cx="22" cy="11" r="6"/></svg><span data-t="text">What should the team work on?</span></h2>
         <form class="composer" id="newtask">
           <textarea id="goal" data-t="aria-label placeholder" rows="2" aria-label="Task" placeholder="Describe the result you want" required></textarea>
-          <div class="field" id="f-cwd" hidden>
-            <label for="cwd" data-t="text">Folder</label>
-            <input type="text" id="cwd" list="folders" placeholder="~/projects/demo" autocomplete="off" spellcheck="false">
-            <datalist id="folders"></datalist>
-          </div>
           <div class="field" id="f-verify" hidden>
             <label for="verify" data-t="text">Verify with</label>
             <input type="text" id="verify" placeholder="python -m pytest -q" autocomplete="off" spellcheck="false">
           </div>
           <div class="tools">
-            <button type="button" class="pill" id="b-cwd" data-t="title" aria-expanded="false" title="The folder the team works in"><svg class="i"><use href="#i-folder"/></svg><span>Folder</span></button>
+            <button type="button" class="pill" id="b-cwd" data-t="title" aria-haspopup="menu" aria-expanded="false" title="The folder the team works in"><svg class="i"><use href="#i-folder"/></svg><span>Folder</span><svg class="i caret"><use href="#i-down"/></svg></button>
             <button type="button" class="pill" id="b-verify" data-t="title" aria-expanded="false" title="A command that must exit 0 for the task to pass"><svg class="i"><use href="#i-check"/></svg><span>Verify</span></button>
-            <label class="pill toggle" data-t="title" title="For work you leave running. Claude goes with its own suggestions instead of asking you when something is unclear, and after a Claude usage limit it carries on by itself, which uses the new allowance."><input type="checkbox" id="unattended"><span data-t="text">Don't wait for me</span></label>
-            <label class="pill toggle" data-t="title" title="Use a stand-in for Antigravity that changes nothing"><input type="checkbox" id="mock"><span data-t="text">Mock executor</span></label>
-            <span class="model" id="model"></span>
+            <button type="button" class="pill" id="b-who" data-t="title" aria-haspopup="menu" aria-expanded="false" title="Who does this task"><span></span><svg class="i caret"><use href="#i-down"/></svg></button>
+            <label class="pill toggle" id="away" data-t="title" title="For work you leave running. Claude goes with its own suggestions instead of asking you when something is unclear, and after a Claude usage limit it carries on by itself, which uses the new allowance."><input type="checkbox" id="unattended"><span data-t="text">Don't wait for me</span></label>
+            <a class="model" id="model" href="#settings" data-t="title" title="Change the models in Settings"></a>
             <button class="send" id="go" data-t="aria-label title" aria-label="Start task" title="Start task (Enter)" disabled><svg class="i"><use href="#i-up"/></svg></button>
           </div>
         </form>
         <p class="form-err" id="formerr" role="alert"></p>
-        <p class="note" id="away-note" role="status" hidden data-t="text">Runs without you: Claude decides unclear points itself. After a usage limit it carries on by itself and uses your new allowance, as long as this dashboard is running.</p>
-        <p class="note" id="agy-note" hidden><span data-t="text">Antigravity isn't connected, so tasks run with a stand-in that changes nothing. To connect it, set this in harness.toml and restart:</span> <code>agy_bridge_command</code></p>
+        <p class="note" id="away-note" role="status" hidden></p>
+        <p class="note" id="agy-note" hidden><span data-t="text">Antigravity isn't connected yet. To connect it, set this in harness.toml and restart:</span> <code>agy_bridge_command</code></p>
       </section>
       <section class="thread" id="task" hidden></section>
       <section class="page" id="lessons" hidden></section>
       <section class="page" id="score" hidden></section>
+      <section class="page" id="settings" hidden></section>
     </div>
   </div>
 
   <aside class="panel" id="panel" data-t="aria-label" aria-label="Task overview" hidden></aside>
 </div>
+
+<dialog class="picker" id="picker" data-t="aria-label" aria-label="Choose a folder"></dialog>
 
 <script src="/static/zh.js"></script>
 <script src="/static/app.js"></script>

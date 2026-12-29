@@ -309,6 +309,46 @@ class ClaudeOrchestrator:
         return await self._ask(prompt, Grade)
 
 
+def find_claude(settings: Settings) -> list[str]:
+    """The command that starts the Claude Code CLI."""
+    exe = shutil.which(settings.claude_command[0])
+    if not exe:
+        raise RuntimeError(
+            f"Can't find the Claude Code CLI ({settings.claude_command[0]!r}). Install it and run "
+            "`claude` once to log in with your Claude account, or set claude_command in harness.toml."
+        )
+    return [exe, *settings.claude_command[1:]]
+
+
+async def call_claude(cmd: list[str], args: list[str], prompt: str, cwd: str | Path, timeout: float) -> dict:
+    """One `claude -p` run with the prompt on stdin. Returns its JSON result; raises RuntimeError with Claude's words if it failed."""
+    env = dict(os.environ)
+    # An API key in the environment would make Claude Code bill the API instead of the subscription.
+    env.pop("ANTHROPIC_API_KEY", None)
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, "-p", "--output-format", "json", *args, cwd=cwd, env=env,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **NEW_GROUP,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), timeout)
+    except asyncio.TimeoutError:
+        await kill_tree(proc)
+        raise RuntimeError(f"Claude Code did not answer within {timeout}s")
+    except BaseException:  # the task was stopped: don't leave Claude running (and using up quota)
+        await kill_tree(proc)
+        raise
+    text = out.decode("utf-8", "replace").strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        raise RuntimeError(
+            f"Claude Code failed (exit {proc.returncode}): {(text or err.decode('utf-8', 'replace'))[-1500:]}"
+        )
+    if data.get("is_error") or data.get("subtype") != "success":
+        raise RuntimeError(f"Claude Code returned an error: {str(data.get('result') or data)[:1500]}")
+    return data
+
+
 class ClaudeCodeOrchestrator(ClaudeOrchestrator):
     """Runs each orchestrator step through the Claude Code CLI (`claude -p`).
 
@@ -322,13 +362,7 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
 
     def __init__(self, settings: Settings):
         self.s = settings
-        exe = shutil.which(settings.claude_command[0])
-        if not exe:
-            raise RuntimeError(
-                f"Can't find the Claude Code CLI ({settings.claude_command[0]!r}). Install it and run "
-                "`claude` once to log in with your Claude account, or set claude_command in harness.toml."
-            )
-        self.cmd = [exe, *settings.claude_command[1:]]
+        self.cmd = find_claude(settings)
         # an empty working folder, so Claude Code doesn't pick up a project's CLAUDE.md
         self._tmp = tempfile.TemporaryDirectory(prefix="harness-claude-", ignore_cleanup_errors=True)
         self.workdir = Path(self._tmp.name)
@@ -337,8 +371,6 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
 
     async def _ask(self, prompt: str, schema: type[BaseModel]):
         args = [
-            *self.cmd, "-p",
-            "--output-format", "json",
             "--json-schema", json.dumps(schema.model_json_schema(), separators=(",", ":")),
             "--system-prompt-file", str(self.system_file),
             "--tools", "",
@@ -347,30 +379,7 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
             "--model", self.s.model,
             "--effort", self.s.effort,
         ]
-        env = dict(os.environ)
-        # An API key in the environment would make Claude Code bill the API instead of the subscription.
-        env.pop("ANTHROPIC_API_KEY", None)
-        proc = await asyncio.create_subprocess_exec(
-            *args, cwd=self.workdir, env=env,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **NEW_GROUP,
-        )
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), self.s.claude_timeout)
-        except asyncio.TimeoutError:
-            await kill_tree(proc)
-            raise RuntimeError(f"Claude Code did not answer within {self.s.claude_timeout}s")
-        except BaseException:  # the task was stopped: don't leave Claude running (and using up quota)
-            await kill_tree(proc)
-            raise
-        text = out.decode("utf-8", "replace").strip()
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            raise RuntimeError(
-                f"Claude Code failed (exit {proc.returncode}): {(text or err.decode('utf-8', 'replace'))[-1500:]}"
-            )
-        if data.get("is_error") or data.get("subtype") != "success":
-            raise RuntimeError(f"Claude Code returned an error: {str(data.get('result') or data)[:1500]}")
+        data = await call_claude(self.cmd, args, prompt, self.workdir, self.s.claude_timeout)
         payload = data.get("structured_output")
         if payload is None:  # older CLI: fall back to the text answer
             try:

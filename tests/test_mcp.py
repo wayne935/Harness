@@ -173,3 +173,10 @@ def test_questions_are_answered_through_mcp(dashboard):
 
     tid = call(mcp, "start_task", goal="something vague", mock=True, unattended=True)["task_id"]
     wait_status(mcp, tid, "succeeded", "failed")
+
+
+def test_a_task_can_be_given_to_one_of_them(dashboard, monkeypatch):
+    monkeypatch.setattr("harness.server.cannot_run", lambda settings, options: f"no {options['who']} here")
+    mcp = build_server(HarnessAPI(dashboard, autostart=False))
+    with pytest.raises(AssertionError, match="no antigravity here"):
+        call(mcp, "start_task", goal="x", who="antigravity")

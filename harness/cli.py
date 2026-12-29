@@ -1,7 +1,8 @@
 """Command line entry point.
 
     harness run "Write a CLI that counts words in a file" --cwd ~/scratch/demo
-    harness run "..." --mock            # no Antigravity needed; executor is faked
+    harness run "..." --who claude      # Claude alone, or --who antigravity; default: the team
+    harness run "..." --mock            # dry run: Claude plans and checks, but nobody does the work
     harness run "..." --cwd DIR --verify "python -m pytest -q"   # must exit 0 for the task to pass
     harness resume <task_id>            # carry on with a paused task (usage limit, Ctrl+C, ...)
     harness answer <task_id>            # answer the questions of a task started with --questions ask
@@ -25,7 +26,7 @@ import time
 
 from . import sources
 from .config import Settings, clean_path
-from .executor import AgyBridgeExecutor, MockExecutor
+from .executor import AgyBridgeExecutor, alone, cannot_run, executor_for
 from .loop import CannotResume, Harness, claim, open_questions, pause, submit_answers
 from .orchestrator import make_orchestrator
 from .store import FolderBusy, Store
@@ -39,7 +40,13 @@ async def _run(args, settings: Settings) -> int:
         with open(args.goal_file, encoding="utf-8-sig") as f:
             args.goal = f.read().strip()
     store = Store(settings.db_path)
-    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+    options = {k: v for k, v in (
+        ("verify", args.verify), ("mock", args.mock), ("who", args.who if args.who != "team" else ""),
+        ("questions", args.questions if args.questions != "off" else ""), ("auto_resume", args.auto_resume)) if v}
+    if why := cannot_run(settings, options):
+        print(why, file=sys.stderr)
+        return 1
+    executor = executor_for(settings, options)
     cwd = clean_path(args.cwd) if args.cwd else None
     if cwd and not os.path.isdir(cwd):
         print(f"Working directory does not exist: {cwd}", file=sys.stderr)
@@ -47,11 +54,9 @@ async def _run(args, settings: Settings) -> int:
     if args.verify and not cwd:
         print("--verify needs --cwd: the folder to run the command in", file=sys.stderr)
         return 1
-    orch = make_orchestrator(settings)
+    orch = None if alone(options) else make_orchestrator(settings)
     try:
-        task_id = store.create_task(args.goal, cwd, {k: v for k, v in (
-            ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else ""),
-            ("auto_resume", args.auto_resume)) if v})
+        task_id = store.create_task(args.goal, cwd, options)
     except FolderBusy as e:
         print(e, file=sys.stderr)
         return 1
@@ -62,12 +67,13 @@ async def _run(args, settings: Settings) -> int:
 
 async def _resume(args, settings: Settings) -> int:
     store = Store(settings.db_path)
-    orch = make_orchestrator(settings)
     task = store.task(args.task_id)
-    if task and task["options"].get("mock"):
-        executor = MockExecutor()
-    else:
-        executor = AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+    options = task["options"] if task else {"mock": True}  # an unknown id is reported below
+    if why := cannot_run(settings, options):
+        print(why, file=sys.stderr)
+        return 1
+    executor = executor_for(settings, options)
+    orch = None if alone(options) else make_orchestrator(settings)
     try:
         if args.cmd == "answer":
             submit_answers(store, args.task_id, _ask_user(open_questions(store, args.task_id) if task else []))
@@ -241,7 +247,7 @@ async def _practice_run(args, settings: Settings) -> int:
 
     tasks = load_suite(args.suite, args.only.split(",") if args.only else None)
     store = Store(settings.db_path)
-    executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+    executor = executor_for(settings, {"mock": args.mock})
     print(f"Practice round: {len(tasks)} tasks. Workspaces under {settings.workspace_root}/")
 
     def progress(t, passed, runs):
@@ -330,7 +336,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("goal", nargs="?", help="what to achieve (or use --goal-file)")
     r.add_argument("--goal-file", help="read the goal from a UTF-8 text file, for long specs")
     r.add_argument("--cwd", help="working directory for the executor")
-    r.add_argument("--mock", action="store_true", help="fake the executor (no Antigravity needed)")
+    r.add_argument("--who", choices=["team", "claude", "antigravity"], default="team",
+                   help="team: Claude plans and checks, Antigravity does the work (default). claude or antigravity: that one "
+                   "does the whole task alone, without a second opinion")
+    r.add_argument("--mock", action="store_true", help="dry run: Claude plans and checks, but nobody does the work "
+                   "(no Antigravity needed, no files changed)")
     r.add_argument("--verify", help="command the harness runs in --cwd to check the work, e.g. \"python -m pytest -q\"; "
                    "it must exit 0 for the task to pass")
     r.add_argument("--questions", choices=["ask", "assume", "off"], default="off",
