@@ -185,6 +185,8 @@ def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
         **({"questions": asked, "next": "Ask the user these questions, then call answer_questions."} if asked else {}),
         "result": _short(task.get("result") or "", 1500) or None,
         **({"cited_sources": cited} if (cited := tally(events)) else {}),
+        **({"route": r} if (r := (task.get("options") or {}).get("route")) else {}),
+        **({"usage": u} if (u := data.get("usage")) else {}),
         "minutes": round(elapsed / 60, 1),
         "steps": _progress(nodes, events),
         "executor_runs": sum(e["phase"] == "probe_result" for e in events),
@@ -206,14 +208,14 @@ def build_server(api: HarnessAPI) -> MCPServer:
 
     @mcp.tool()
     def start_task(goal: str, cwd: str | None = None, mock: bool = False, unattended: bool = False,
-                   who: str = "team") -> dict:
+                   who: str = "auto") -> dict:
         """Start a task in the background and return its id right away.
 
         goal: what to achieve, with success criteria if you know them.
         cwd: folder on this computer the executor works in (absolute path). Omit for research-only tasks.
         mock: dry run: Claude plans and checks, but nobody does the work and no file changes.
-        who: "team" (Claude plans and checks, Antigravity does the work), or "claude" or "antigravity" to give the
-            whole task to one of them, without a second opinion. Leave it at "team" unless the user says otherwise.
+        who: "auto" (the harness decides), "team" (Claude plans and checks, Antigravity does the work), or "claude" or "antigravity" to give the
+            whole task to one of them, without a second opinion. Leave it at "auto" unless the user says otherwise.
         unattended: false: if the goal leaves something important open, the task waits with up to 3 questions; get
             them with task_status after about a minute. Set true only when the user said the task should run without
             them (overnight, say): the team goes with its own suggestions, and after a Claude usage limit it carries

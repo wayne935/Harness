@@ -170,6 +170,12 @@ function worker() {
   if (o.mock) return { id: "agy", who: T("the stand-in") };
   return o.who === "claude" ? { id: "claude", who: "Claude" } : { id: "agy", who: "Antigravity" };
 }
+/** Which way the task went, and how far going direct got: did Claude take over, or look at the result? */
+function wayOf(c) {
+  const route = c.task.options.route || {}, find = (phase) => c.events.findLast((e) => e.phase === phase)?.payload;
+  const direct = route.way === "direct", took = direct && find("takeover"), review = direct && !took && find("review");
+  return { why: route.why, direct, took, review, solo: direct && !took && !review?.needed };
+}
 /** Did one of them do the whole task, with nobody planning or checking? */
 const alone = (o) => !o.mock && (o.who === "claude" || o.who === "antigravity");
 
@@ -197,6 +203,10 @@ function describe(e) {
       const all = [...p.added, ...p.modified, ...p.deleted];
       return { label: all.length ? N(all.length, "{n} file changed", "{n} files changed") : T("No files changed"), snip: all.join(", "), diff: all.length ? p.text : null };
     }
+    case "precheck": return { label: p.passed ? T("Before the work, the verify command already passed") : T("Before the work, the verify command didn't pass yet"),
+      snip: p.command, detail: `$ ${p.command}\n${p.output}${p.exit == null ? "" : `\n[exit ${p.exit}]`}` };
+    case "review": return p.needed ? { label: T("Asked Claude to check"), text: reviewWhy(p) } : { label: T("Accepted without Claude"), text: reviewWhy(p) };
+    case "takeover": return { label: T("Claude took over"), bad: true, text: tookWhy(p), detail: p.problem };
     case "show_files": return { label: T("Claude read whole files before judging"), snip: p.files.join(", ") };
     case "gate": {
       const fails = p.results.filter((r) => !r.passed);
@@ -236,6 +246,37 @@ function describe(e) {
     default: return { label: e.phase, detail: JSON.stringify(p, null, 2) };
   }
 }
+
+/** Why the harness did, or didn't, ask Claude to look at work that passed the verify command. */
+function reviewWhy(p) {
+  switch (p.why) {
+    case "tests_changed": return T("The verify command passed, but Antigravity changed files that decide its result ({files}). It can't mark its own work, so Claude checked.", { files: p.files.slice(0, 5).join(", ") + (p.files.length > 5 ? "…" : "") });
+    case "passed_before": return T("The verify command passed before the work too, so it can't show that the goal is met. Claude checked.");
+    case "nothing_changed": return T("The verify command passes now, but no file changed, so Claude checked.");
+    case "big_folder": return T("The folder is too big to be sure the tests weren't changed, so Claude checked.");
+    default: return T("The verify command failed before the work and passes now, and Antigravity didn't change the tests. No need to ask Claude.");
+  }
+}
+function tookWhy(p) {
+  return { verify: T("The verify command didn't pass, so Claude planned the rest."), timeout: T("Antigravity ran out of time, so Claude planned the rest."),
+    checks: T("The automatic checks kept failing, so Claude planned the rest.") }[p.why] || "";
+}
+/** Why the task went the way it did, in a few sentences. */
+function whyText(w) {
+  const first = { verify: T("A small task with a verify command, so it went straight to Antigravity without a plan from Claude."),
+    no_verify: T("Without a verify command the harness can't tell right from wrong by itself, so Claude plans and checks."),
+    long: T("The description is long, so this is no small task. Claude plans and checks."),
+    off: T("Going straight to Antigravity is off in Settings, so Claude plans and checks.") }[w.why];
+  return [first, w.took && tookWhy(w.took), w.review && reviewWhy(w.review)].filter(Boolean).join(lang === "zh" ? "" : " ");
+}
+/** Who decided that the result is good. */
+function judge({ options }, w) {
+  if (options.mock) return "Claude";
+  if (alone(options)) return options.verify ? T("The verify command") : T("Nobody");
+  return w.solo ? T("The verify command, not Claude") : options.verify ? T("Claude and the verify command") : "Claude";
+}
+const WHAT = { propose: "planning {n}", check: "checking {n}", replan: "changing the plan {n}", compose: "putting together {n}", reflect: "lessons {n}", grade: "grading {n}" };
+const times = (n) => N(n, "{n} time", "{n} times");
 
 /** What undo would do, or did, as lines of text. */
 function undoList(p) {
@@ -353,7 +394,7 @@ async function refresh() {
       try {
         const d = await api(`/api/tasks/${c.id}?after=${c.lastId}`);
         if (stale()) return;
-        c.task = d.task; c.nodes = d.nodes;
+        c.task = d.task; c.nodes = d.nodes; c.usage = d.usage;
         c.events.push(...d.events);
         if (d.events.length) c.lastId = d.events[d.events.length - 1].id;
         drawTask();
@@ -397,7 +438,7 @@ function drawConfig() {
   $("#cfg").title = T("Log: {path}", { path: config.db_path }) + (config.learn ? "" : "\n" + T("Learning is off"));
   $("#model").textContent = modelName(config.model);
   $("#agy-note").hidden = config.agy_configured;
-  if (who === null || !whoOptions()[who].ok) who = usual();
+  if (who === null || !whoOptions()[who].ok || (who === "auto" && !config.direct_first)) who = usual();
   drawWho();
 }
 
@@ -452,12 +493,15 @@ addEventListener("keydown", (e) => {
 /** Is Claude still writing down what the team learned? (That happens after the task has ended.) */
 function learning() {
   const last = cur?.events[cur.events.length - 1];
+  const w = last && wayOf(cur);
+  if (w?.direct && !w.took && cur.task.status === "succeeded" && cur.events.filter((e) => e.phase === "probe_result").length === 1) return false;  // right the first time
   return !!last && !!config?.learn && !alone(cur.task.options) && ["task_end", "auto_retire", "reflect"].includes(last.phase) && now() - last.ts < 900;
 }
 
 /** Who has the work right now, and what they are doing. */
 function activity(last) {
-  const p = last.payload, { id, who } = worker(), solo = alone(cur.task.options);
+  const p = last.payload, { id, who } = worker(), way = wayOf(cur), solo = alone(cur.task.options) || way.solo;
+  if (way.solo && !cur.events.some((e) => e.phase === "precheck")) return ["", T("Running the verify command once before the work")];
   switch (last.phase) {
     case "probe_send": return [id, p.follow_up ? T("{who} is fixing it", { who }) : T("{who} is working", { who })];
     case "propose": return p.kind === "split" ? ["claude", T("Claude is planning the first step")] : [id, T("Handing over to {who}", { who })];
@@ -465,6 +509,7 @@ function activity(last) {
     case "evidence": case "show_files": case "gate": case "verify": case "sources":
       return [solo ? id : "claude", p.passed === false && p.feedback ? T("Sending the problem back") : solo ? T("Checking the result") : T("Claude is checking the work")];
     case "check": return solo ? [id, T("Finishing up")] : p.passed ? ["claude", T("Claude is moving to the next part")] : [id, T("Sending the feedback back")];
+    case "review": return p.needed ? ["claude", T("Claude is checking the work")] : [id, T("Finishing up")];
     case "retry": return ["claude", T("Claude didn't answer, trying again shortly")];
     case "compose": return ["claude", T("Finishing up")];
     case "repair": return [id, T("Repairing what the final checks found")];
@@ -473,7 +518,8 @@ function activity(last) {
 }
 
 /** Cut the log into blocks: the opening plan, one block per step, the result, the lessons. */
-function blocksOf({ task, nodes, events }) {
+function blocksOf(c) {
+  const { task, nodes, events } = c, way = wayOf(c), took = events.findIndex((e) => e.phase === "takeover");
   const root = nodes.find((n) => !n.parent_id), byId = new Map(nodes.map((n) => [n.id, n])), blocks = [], steps = new Map();
   const end = events.findLastIndex((e) => e.phase === "task_end");
   const last = events[events.length - 1], pause = events.findLast((e) => e.phase === "paused");
@@ -485,13 +531,16 @@ function blocksOf({ task, nodes, events }) {
   for (const e of end < 0 ? events : events.slice(0, end)) {
     const n = byId.get(e.node_id);
     if (e.phase === "resume" && events[events.indexOf(e) - 1]?.phase === "answers") continue;  // answering is what started it
-    if (!n || (n === root && n.kind === "split") || (n === root && ["recall", "propose", "answers"].includes(e.phase))) {
+    // the direct attempt is a block of its own, also when Claude took over afterwards
+    const first = way.direct && n === root && (took < 0 || events.indexOf(e) <= took);
+    if (!n || (n === root && n.kind === "split" && !first) || (n === root && ["recall", "propose", "answers"].includes(e.phase))) {
       if (n === root && e.phase === "propose" && e.payload.approach) blocks.push({ key: "p" + e.id, type: "say", text: e.payload.approach });
       if (describe(e) && !(task.status === "paused" && e === pause)) loose(e);  // the pause gets its own box
       continue;
     }
-    if (!steps.has(n.id)) { const b = { key: "n" + n.id, type: "step", node: n, single: n === root, events: [], halted: task.status !== "running" }; steps.set(n.id, b); blocks.push(b); }
-    steps.get(n.id).events.push(e);
+    const key = (first ? "d" : "n") + n.id;
+    if (!steps.has(key)) { const b = { key, type: "step", node: first && took >= 0 ? { ...n, status: "failed" } : n, single: n === root, direct: first, events: [], halted: task.status !== "running" }; steps.set(key, b); blocks.push(b); }
+    steps.get(key).events.push(e);
   }
   if (task.status === "running" && last) blocks.push({ key: "live", type: "live", id: last.id, last });
   if (task.status === "running" && !last) blocks.push({ key: "live", type: "live", id: 0, last: { phase: "", payload: {}, ts: task.created_at } });
@@ -502,7 +551,7 @@ function blocksOf({ task, nodes, events }) {
   const claims = [...new Map(events.filter((e) => e.phase === "sources").map((e) => [e.node_id, e.payload.claims])).values()].flat();
   if (task.status === "succeeded" || task.status === "failed")
     blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at, claims,
-      unchecked: !!events.findLast((e) => e.phase === "check")?.payload.unchecked });
+      used: c.usage, solo: way.solo, unchecked: !!events.findLast((e) => e.phase === "check")?.payload.unchecked });
   if (end >= 0) {
     const after = events.slice(end + 1).filter(describe);
     if (after.length) blocks.push({ key: "learned", type: "rows", events: after });
@@ -546,7 +595,7 @@ const DRAW = {
     const n = b.node, runs = b.events.filter((e) => e.phase === "probe_result").length;
     const status = n.status === "running" && b.halted ? "paused" : n.status;
     const aside = el("span", "aside", runs > 1 ? T("{n} runs", { n: runs }) : "");
-    const box = el("details", "step", el("summary", "", statusIcon(status), el("span", "name", b.single ? T("Doing it in one step") : stepTitle(n.goal)), aside, icon("chevron", "chev")));
+    const box = el("details", "step", el("summary", "", statusIcon(status), el("span", "name", b.direct ? T("Straight to Antigravity") : b.single ? T("Doing it in one step") : stepTitle(n.goal)), aside, icon("chevron", "chev")));
     box.dataset.key = b.key;
     box.style.marginLeft = Math.max(0, n.depth - 1) * 20 + "px";
     // finished steps fold away; what is running or went wrong stays in view
@@ -648,13 +697,16 @@ const DRAW = {
       out.push(box);
     }
     if (b.ok && b.unchecked) out.push(el("p", "unchecked", T("{who} did this alone, so nobody else checked it. For a second look, add a verify command or give the task to both.", worker())));
+    if (b.ok && b.solo) out.push(el("p", "unchecked", T("Your verify command accepted this and Claude didn't look at it, so anything the tests don't cover is unchecked.")));
     const after = el("div", "after", copy);
     if (b.cwd) {
       const again = el("button", "link", icon("folder"), T("New task in this folder"));
       again.onclick = () => { $("#verify").value = cur.task.options.verify || ""; useFolder(b.cwd); location.hash = "new"; };
       after.append(again);
     }
-    after.append(el("span", "", T("Took {time}", { time: dur(b.took) })));
+    const used = b.used || {}, some = Object.keys(used).length;
+    after.append(el("span", "", [T("Took {time}", { time: dur(b.took) }), some ? "Claude " + times(used.claude?.calls || 0) : null,
+      used.antigravity ? "Antigravity " + times(used.antigravity.calls) : null].filter(Boolean).join(" · ")));
     return [...out, after];
   },
 };
@@ -705,11 +757,12 @@ function drawTask() {
   drawPanel(c);
 }
 
-function drawPanel({ task, nodes, events }) {
+function drawPanel(c) {
+  const { task, nodes, events, usage = {} } = c, way = wayOf(c);
   const files = new Map();
   for (const e of events) if (e.phase === "evidence") for (const how of ["added", "modified", "deleted"])
     for (const f of e.payload[how]) files.set(f, how === "modified" && files.get(f) === "added" ? "added" : how);
-  if (!changed("panel", [task, nodes, [...files], events.filter((e) => e.phase === "propose" || e.phase === "replan").length])) return;
+  if (!changed("panel", [task, nodes, [...files], usage, events.filter((e) => ["propose", "replan", "takeover", "review"].includes(e.phase)).length])) return;
   const panel = $("#panel"), top = panel.scrollTop, open = ["running", "paused", "waiting"].includes(task.status);
   panel.replaceChildren(el("h2", "", T("Plan")));
 
@@ -735,12 +788,35 @@ function drawPanel({ task, nodes, events }) {
       panel.append(w);
     }
   };
-  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : task.status === "paused" ? T("No plan yet.") : alone(task.options) ? T("Doing it in one step") : T("Claude is still planning.")));
+  if (way.direct && root) {
+    const s = way.took ? "failed" : root.status === "running" && task.status !== "running" ? "paused" : root.status;
+    const b = el("button", "todo-item", statusIcon(s), el("span", "", T("Straight to Antigravity")));
+    b.onclick = () => jump("d" + root.id);
+    panel.append(b);
+  }
+  const planned = !way.took || events.findLastIndex((e) => e.phase === "propose") > events.findLastIndex((e) => e.phase === "takeover");
+  if (way.direct && !way.took && root) draw(root);
+  else if (!planned) panel.append(el("p", "quiet", open ? T("Claude is still planning.") : T("No plan yet.")));
+  else if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : task.status === "paused" ? T("No plan yet.") : alone(task.options) ? T("Doing it in one step") : T("Claude is still planning.")));
   else if (root.kind === "split") draw(root);
   else {
     const b = el("button", "todo-item", statusIcon(root.status === "running" && task.status !== "running" ? "paused" : root.status), el("span", "", T("Doing it in one step")));
     b.onclick = () => jump("n" + root.id);
     panel.append(b); draw(root);
+  }
+
+  const facts = el("dl"), fact = (k, v, more) => facts.append(el("dt", "", k), el("dd", "", v, more ? el("small", "", more) : null));
+  const spent = (u) => comma([times(u.calls), dur(u.seconds)]), ended = ["succeeded", "failed"].includes(task.status);
+  if (task.options.route) {
+    if (ended) fact(T("Accepted by"), task.status === "failed" ? T("Not accepted") : judge(task, way));
+    const cl = usage.claude, by = Object.entries(cl?.by || {}).filter(([k]) => WHAT[k]).map(([k, n]) => T(WHAT[k], { n }));
+    fact("Claude", cl ? spent(cl) : ended ? T("Not used") : T("Not used so far"), by.join(lang === "zh" ? "、" : ", "));
+    if (!task.options.mock) fact("Antigravity", usage.antigravity ? spent(usage.antigravity) : ended ? T("Not used") : T("Not used so far"));
+    if (usage.verify) fact(T("Verify command"), spent(usage.verify));
+    panel.append(el("h2", "", T("How it was done")));
+    const why = whyText(way);
+    if (why) panel.append(el("p", "why", why));
+    panel.append(facts);
   }
 
   if (task.cwd) {
@@ -760,9 +836,9 @@ function drawPanel({ task, nodes, events }) {
   if (task.cwd) add(T("Folder"), task.cwd);
   if (task.options.verify) add(T("Verify"), el("code", "", task.options.verify));
   const by = whoOf(task.options), models = task.options.models || {};
-  add(T("Done by"), whoOptions()[by].name);
+  add(T("Who does it"), whoOptions()[by].name);
   if (models.claude && by !== "antigravity") add(T("Claude model"), modelName(models.claude));
-  if (models.antigravity && (by === "team" || by === "antigravity")) add(T("Antigravity model"), models.antigravity);
+  if (models.antigravity && ["auto", "team", "antigravity"].includes(by)) add(T("Antigravity model"), models.antigravity);
   add(T("Task id"), el("code", "", task.id));
   panel.append(dl);
   panel.scrollTop = top;
@@ -991,18 +1067,21 @@ function openMenu(button, items) {
 function whoOptions() {
   const agy = config?.agy_configured, cli = config?.backend !== "api", off = " " + T("Antigravity isn't connected.");
   return {
-    team: { name: T("Both together"), ok: agy, text: T("Claude plans and checks, Antigravity does the work.") + (agy ? "" : off) },
+    auto: { name: T("Automatic"), ok: agy, text: T("Small tasks with a verify command go to Antigravity first, and Claude steps in only when needed. For the rest, Claude plans and checks.") + (agy ? "" : off) },
+    team: { name: T("Both together"), ok: agy, text: T("Claude always plans and checks, Antigravity does the work.") + (agy ? "" : off) },
     claude: { name: T("Claude alone"), ok: cli, text: cli ? T("Claude does the work itself, with your Claude Code skills and plugins. Antigravity isn't used.") : T("Needs Claude Code. The harness is set to use the Claude API.") },
     antigravity: { name: T("Antigravity alone"), ok: agy, text: T("Goes straight to Antigravity. Uses none of your Claude allowance.") + (agy ? "" : off) },
     mock: { name: T("Test run"), ok: true, text: T("Only tests that the harness runs. Claude plans and checks, but nobody does the work, so no file changes and there is no real result.") },
   };
 }
 const whoOf = (o) => (o.mock ? "mock" : o.who || "team");
-const usual = () => Object.entries(whoOptions()).find(([, o]) => o.ok)[0];
+/** The choices for a new task. Without going direct, "auto" would be the same as "team". */
+const choices = () => Object.entries(whoOptions()).filter(([id]) => id !== "auto" || config?.direct_first);
+const usual = () => choices().find(([, o]) => o.ok)[0];
 function drawWho() {
   const b = $("#b-who"), away = $("#unattended").checked;
   b.querySelector("span").textContent = who ? whoOptions()[who].name : "";
-  b.classList.toggle("set", !!who && who !== "team");
+  b.classList.toggle("set", !!who && who !== "auto" && who !== usual());
   $("#away").hidden = who === "antigravity";  // it never asks, and there is no Claude limit to wait for
   $("#away-note").hidden = !away || who === "antigravity";
   $("#away-note").textContent = who === "claude"
@@ -1010,8 +1089,8 @@ function drawWho() {
     : T("Runs without you: Claude decides unclear points itself. After a usage limit it carries on by itself and uses your new allowance, as long as this dashboard is running.");
 }
 $("#b-who").onclick = () => {
-  const items = Object.entries(whoOptions()).map(([id, o]) => ({ ...o, on: id === who, pick: () => { who = id; drawWho(); } }));
-  openMenu($("#b-who"), [...items.slice(0, 3), null, items[3]]);
+  const items = choices().map(([id, o]) => ({ ...o, on: id === who, pick: () => { who = id; drawWho(); } }));
+  openMenu($("#b-who"), [...items.slice(0, -1), null, items.at(-1)]);
 };
 $("#unattended").onchange = drawWho;
 
@@ -1166,6 +1245,7 @@ function drawSettings(s) {
     row(T("Effort"), T("Higher thinks longer and uses more of your plan."), select(s.efforts.map((e) => [e, T(EFFORT[e])]), s.effort, (v, e) => save({ effort: v }, e)), "effort"),
     el("h3", "sub", "Antigravity"), agy,
     el("h3", "sub", T("How the team works")),
+    row(T("Small tasks go straight to Antigravity"), T("Adds the choice Automatic: a small task with a verify command starts without a plan from Claude. Claude steps in when the command fails or can't be trusted. You can still choose who does each task."), toggle("direct_first"), "direct_first"),
     row(T("Learn from tasks"), T("After each task Claude looks back and keeps useful lessons. One more Claude call per task."), toggle("learn"), "learn"),
     row(T("Check cited sources"), T("For research, opens the pages an answer cites and checks that they say so."), toggle("check_sources"), "check_sources"),
     row(T("Make tasks undoable"), T("Saves the folder before a task changes it."), toggle("restore_points"), "restore_points"),

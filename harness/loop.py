@@ -26,6 +26,16 @@ Automatic checks (see `checks.py`) gate every Probe: after each executor run
 the harness runs the rules that apply, and a failure goes straight back to the
 executor without asking Claude.
 
+Small tasks go direct first: when the choice is left to the harness ("auto"), a task with a verify command (and a goal that
+isn't a long document) goes to Antigravity straight away in the user's own words, with no plan from Claude.
+    verify command fails      -> TakeOver: Claude plans the rest, and the loop above goes on from there
+    passes, and proves it     -> done, without one Claude call
+    passes, but proves little -> Claude checks the work once
+The harness runs the command and never takes Antigravity's word for it. Passing proves something only
+if the same command failed before the work began and Antigravity didn't touch what decides it (tests
+and their settings, see `evidence.judges`). A task given to both ("team") always takes the loop above, and
+`direct_first = false` makes "auto" do the same.
+
 A task can also be given to Claude or Antigravity alone. Then there is one step, passed on in the
 user's own words: no plan, no second opinion and no reflection, so Antigravity alone uses no Claude
 calls. Recalled lessons, automatic checks, the verify command and restore points still apply.
@@ -51,6 +61,8 @@ from .executor import ExecResult, Executor, alone
 from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
 from .store import FolderBusy, Store
 
+LONG_GOAL = 4000      # characters; a longer goal is no small task. Chinese and Japanese ones count double
+_TIMED_OUT = re.compile(r"tim(?:ed|e)[ -]?out", re.IGNORECASE)
 MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
 
 _SIGN_IN = re.compile(r"not logged in|invalid api key|authentication|oauth|please run /login", re.IGNORECASE)
@@ -62,6 +74,14 @@ class ExecutorUnavailable(RuntimeError):
 
 class NeedsAnswers(Exception):
     """Claude has questions for the user. The task waits until they are answered."""
+
+
+class TakeOver(Exception):
+    """Going direct wasn't enough. Claude takes the task over; `payload` is the `takeover` event."""
+
+    def __init__(self, payload: dict):
+        super().__init__(payload["why"])
+        self.payload = payload
 
 
 class Orphaned(RuntimeError):
@@ -88,6 +108,7 @@ class ProbeState:
     summary: str = ""
     pending: ExecResult | None = None  # a run that finished but was not judged yet
     interrupted: bool = False          # a run was started and its result never arrived
+    reviewed: bool = False             # Claude has judged this step before
     passed: str | None = None          # the summary, if the step already passed
 
 
@@ -102,6 +123,7 @@ class Harness:
         self._pages: dict[str, sources.Page] = {}  # cited pages already opened
         self._questions = "off"  # what to do with Claude's questions: ask | assume | off
         self._alone: str | None = None  # "claude" or "antigravity" if one of them does the whole task
+        self._way = "full"  # how the task is done: direct | full | alone
         self._decisions = ""  # the user's answers (or the assumed ones), as text for every plan
 
     async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None,
@@ -129,7 +151,9 @@ class Harness:
         goal, cwd = task["goal"], task["cwd"]
         self._goal, self._verify = goal, (task["options"].get("verify") or "") if cwd else ""
         self._alone = alone(task["options"])
+        self._worker = "mock" if task["options"].get("mock") else self._alone or "antigravity"
         self._questions = "off" if self._alone else task["options"].get("questions") or "off"
+        self._way = self._route(task_id, task)
         self.store.set_option(task_id, "models", {"claude": self.s.model, "antigravity": self.s.agy_model})
         # also for a task resumed after its first step finished, for example in the middle of a repair
         given = next((e["payload"] for e in self.store.events(task_id) if e["phase"] == "answers"), None)
@@ -163,6 +187,28 @@ class Harness:
         self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
         await self.learn(task_id, res.passed, {"passed": res.passed, "cwd": cwd, "changed": changed})
         return task_id, res
+
+    def _route(self, task_id, task) -> str:
+        """Which way the task goes. Decided once and kept with the task, together with why."""
+        options = task["options"]
+        if "route" in options:
+            return options["route"]["way"]
+        if self.store.nodes(task_id):  # begun before there was a choice
+            return "alone" if self._alone else "full"
+        size = len(task["goal"]) + len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", task["goal"]))
+        way, why = ("alone", "chosen") if self._alone else ("full", "mock") if options.get("mock") else \
+            ("full", "chosen") if options.get("who") != "auto" else ("full", "no_verify") if not self._verify else \
+            ("full", "off") if not self.s.direct_first else ("full", "long") if size > LONG_GOAL else ("direct", "verify")
+        self.store.set_option(task_id, "route", {"way": way, "why": why})
+        return way
+
+    async def _timed(self, task_id, who, what, call):
+        """Await a call and note how long it took, also when it fails or is stopped."""
+        began = time.monotonic()
+        try:
+            return await call
+        finally:
+            self.store.add_call(task_id, who, what, time.monotonic() - began)
 
     async def _finalize(self, task_id, res: NodeResult, cwd, before) -> NodeResult:
         """The final gate: automatic checks over everything the task changed, and the verify command.
@@ -210,6 +256,9 @@ class Harness:
             self.store.log(task_id, None, "harness", "auto_retire", {"lessons": retired})
         if not self.s.learn or self._alone:
             return
+        phases = [e["phase"] for e in self.store.events(task_id)]
+        if self._way == "direct" and passed and "takeover" not in phases and phases.count("probe_result") == 1:
+            return  # right the first time: nothing to learn that is worth a Claude call
         try:
             task = self.store.task(task_id)
             related = learning.recall(self.store, task["goal"], self.s.recall_limit * 2)
@@ -220,7 +269,8 @@ class Harness:
                 if les and les["id"] not in seen and les["status"] == "active":
                     seen.add(les["id"]); pool.append(les)
             trace = learning.build_trace(self.store, task_id)
-            refl = await self.orch.reflect(trace, learning.format_lessons(pool, self.store.checks("active")))
+            refl = await self._timed(task_id, "claude", "reflect", self.orch.reflect(
+                trace, learning.format_lessons(pool, self.store.checks("active"))))
             self.store.log(task_id, None, "orchestrator", "reflect", refl.model_dump(exclude={"ops"}))
             applied = learning.apply_updates(self.store, task_id, refl.ops, ctx=ctx or {"passed": passed})
             self.store.log(task_id, None, "orchestrator", "update", {
@@ -233,7 +283,7 @@ class Harness:
         """One Claude call, retried a few times if it errors for a reason that may pass."""
         for i in range(self.s.claude_retries + 1):
             try:
-                return await fn(*args, **kw)
+                return await self._timed(task_id, "claude", fn.__name__, fn(*args, **kw))
             except Exception as e:
                 if i >= self.s.claude_retries or limits.NO_RETRY.search(str(e)):
                     raise
@@ -253,7 +303,8 @@ class Harness:
         return snap
 
     async def _run_verify(self, task_id, node, cwd, attempt, blocking=True) -> tuple[bool, str]:
-        code, out = await evidence.run_command(self._verify, cwd, self.s.verify_timeout)
+        code, out = await self._timed(task_id, "verify", "verify",
+                                      evidence.run_command(self._verify, cwd, self.s.verify_timeout))
         out = out.strip()
         if len(out) > 6000:
             out = out[:1500] + "\n[...]\n" + out[-4500:]
@@ -295,8 +346,21 @@ class Harness:
         nid = node["id"] if node else self.store.create_node(task_id, parent_id, depth, goal)
         repair = preset is not None or bool(node and node["kind"] == "repair")
 
+        if depth == 0 and self._way == "direct":
+            took = next((e["payload"] for e in past if e["phase"] == "takeover"), None)
+            if took is None:
+                try:
+                    res = await self._go_direct(task_id, nid, goal, cwd, past)
+                    self.store.finish_node(nid, "succeeded" if res.passed else "failed", res.result)
+                    return res
+                except TakeOver as t:
+                    took = t.payload
+                    self.store.log(task_id, nid, "harness", "takeover", took)
+            past = _since_takeover(self._events(task_id, nid))
+            context = _direct_context(took)
+
         proposal = next((Proposal.model_validate(e["payload"]) for e in reversed(past) if e["phase"] == "propose"), None)
-        ask = depth == 0 and self._questions != "off"
+        ask = depth == 0 and self._questions != "off" and self._way != "direct"  # by then the work has begun
         if proposal is None:
             if self._alone:
                 proposal = self._direct(task_id, nid, goal, cwd)
@@ -306,7 +370,7 @@ class Harness:
             self.store.log(task_id, nid, "harness" if preset or self._alone else "orchestrator", "propose", proposal.model_dump())
         if ask:
             goal, proposal = await self._settle(task_id, nid, goal, context, cwd, proposal)
-        if node is None or node["kind"] is None:
+        if node is None or node["kind"] is None or (depth == 0 and self._way == "direct"):
             self.store.set_node_kind(nid, "repair" if preset else proposal.kind)
 
         if proposal.kind == "atomic":
@@ -315,6 +379,31 @@ class Harness:
             res = await self._split(task_id, nid, goal, proposal, depth, cwd, past, context)
         self.store.finish_node(nid, "succeeded" if res.passed else "failed", res.result)
         return res
+
+    async def _go_direct(self, task_id, node, goal, cwd, past) -> NodeResult:
+        """The whole goal straight to Antigravity, judged by the verify command. Raises TakeOver if Claude has to step in."""
+        first = next((Proposal.model_validate(e["payload"]) for e in past if e["phase"] == "propose"), None)
+        if first is None:
+            first = self._direct(task_id, node, goal, cwd)
+            self.store.log(task_id, node, "harness", "propose", first.model_dump())
+        self.store.set_node_kind(node, "atomic")
+        if not any(e["phase"] == "precheck" for e in past):
+            # did it pass before anybody did anything? Then passing afterwards says little
+            await self._restore_point(task_id, cwd)
+            code, out = await self._timed(task_id, "verify", "verify",
+                                          evidence.run_command(self._verify, cwd, self.s.verify_timeout))
+            self.store.log(task_id, node, "harness", "precheck", {
+                "command": self._verify, "passed": code == 0, "exit": code, "output": out.strip()[-3000:]})
+        return await self._probe(task_id, node, goal, first, cwd, whole_task=True, direct=True)
+
+    def _doubts(self, task_id, node, ev, size) -> dict:
+        """The verify command passed. Is that proof enough, or should Claude look? Returns the `review` event."""
+        before = next(e["payload"] for e in self._events(task_id, node) if e["phase"] == "precheck")
+        changed = ev["added"] + ev["modified"] + ev["deleted"]
+        touched = evidence.judges(changed, self._verify)
+        why = "tests_changed" if touched else "passed_before" if before["passed"] else \
+            "nothing_changed" if not changed else "big_folder" if size >= checklib.MAX_FILES else ""
+        return {"needed": bool(why), "why": why, "files": touched[:50]}
 
     async def _settle(self, task_id, node, goal, context, cwd, proposal) -> tuple[str, Proposal]:
         """Get Claude's questions about the task answered before any work starts.
@@ -346,8 +435,8 @@ class Harness:
         return [e for e in self.store.events(task_id) if e["node_id"] == node]
 
     def _direct(self, task_id, node, goal, cwd) -> Proposal:
-        """The whole task as one step in the user's own words, for whoever does it alone."""
-        text, lessons = goal, self._recall(task_id, node, goal, cwd)
+        """The whole task as one step in the user's own words, for whoever does it alone or first."""
+        text, lessons = goal, self._recall(task_id, node, goal, cwd, direct=True)
         if lessons:
             text += f"\n\nLessons from past tasks. Follow the ones that fit:\n{lessons}"
         if self._verify:
@@ -356,7 +445,7 @@ class Harness:
             text += "\n\nThere is no working folder: give the whole result in your answer."
         return Proposal(approach="", kind="atomic", instructions=text, success_criteria=[], subgoals=[])
 
-    def _recall(self, task_id, node, goal, cwd) -> str:
+    def _recall(self, task_id, node, goal, cwd, direct=False) -> str:
         """Level 2 feeding Level 1: the lessons and automatic checks that fit this goal, as text."""
         recalled = learning.recall(self.store, goal, self.s.recall_limit)
         if recalled:
@@ -369,7 +458,7 @@ class Harness:
         if enforced:
             lessons += ("\n" if lessons else "") + (
                 "These rules are enforced by automatic checks after every executor run"
-                + (":\n" if self._alone else "; include them in executor instructions:\n") + checklib.describe(enforced))
+                + (":\n" if direct or self._alone else "; include them in executor instructions:\n") + checklib.describe(enforced))
         return lessons
 
     async def _propose(self, task_id, node, goal, context, depth, cwd, ask=False) -> Proposal:
@@ -452,7 +541,7 @@ class Harness:
 
     def _probe_state(self, task_id, node) -> ProbeState:
         st = ProbeState()
-        for e in self._events(task_id, node):
+        for e in _since_takeover(self._events(task_id, node)):
             p = e["payload"]
             if e["phase"] == "probe_send":
                 st.interrupted = True
@@ -465,6 +554,7 @@ class Harness:
                     st.attempts += 1
                     st.pending = ExecResult(p["output"], p["session_id"])
             elif e["phase"] in ("gate", "verify", "check") and st.pending:
+                st.reviewed = st.reviewed or e["phase"] == "check"
                 if e["phase"] == "check" and p["passed"]:
                     st.passed = p["summary"] or st.pending.output
                 elif not p["passed"] and (e["phase"] != "verify" or p["feedback"]):
@@ -474,7 +564,7 @@ class Harness:
                     st.pending = None
         return st
 
-    async def _probe(self, task_id, node, goal, proposal, cwd, whole_task=False) -> NodeResult:
+    async def _probe(self, task_id, node, goal, proposal, cwd, whole_task=False, direct=False) -> NodeResult:
         log = lambda actor, phase, payload: self.store.log(task_id, node, actor, phase, payload)  # noqa: E731
         # when this one step is the whole task, "final" checks can run here too, with retries
         stages = ("probe", "final") if whole_task else ("probe",)
@@ -482,9 +572,15 @@ class Harness:
         if st.passed is not None:
             return NodeResult(goal, st.passed, True)
         before = await self._baseline(task_id, node, cwd)
-        fresh = not (st.attempts or st.interrupted or st.feedback)  # else the files may already have changed
+        fresh = not (st.attempts or st.interrupted or st.feedback
+                     or any(e["phase"] == "takeover" for e in self._events(task_id, node)))  # else the files may already have changed
         texts = await asyncio.to_thread(evidence.read_texts, cwd, before) if before and fresh else {}
         errors = 0
+
+        async def take_over(why, problem):
+            after = await asyncio.to_thread(checklib.snapshot, cwd)
+            raise TakeOver({"why": why, "problem": problem, "files": checklib.changed(before, after)[:100],
+                            "report": st.pending.output.split("\n---\n[agy-bridge]")[0].strip()[:3000] if st.pending else ""})
 
         def failed(feedback, summary):
             st.feedback, st.summary, st.pending = feedback, summary, None
@@ -492,9 +588,13 @@ class Harness:
         while True:
             if st.pending is None:
                 if st.attempts >= self.s.max_attempts:
+                    if direct and not st.reviewed:  # it can't satisfy the automatic checks by itself
+                        await take_over("checks", st.feedback)
                     return NodeResult(goal, st.summary, False)
                 out = await self._execute(task_id, log, st, proposal, cwd)
                 if out.is_error:
+                    if direct and not st.reviewed and _TIMED_OUT.search(out.output):  # too much for one run
+                        await take_over("timeout", out.output[:1000])
                     errors += 1
                     if errors >= MAX_EXEC_ERRORS:
                         raise ExecutorUnavailable(f"{'Claude' if self._alone == 'claude' else 'Antigravity'} failed {errors} times in a row: {out.output[:500]}")
@@ -519,6 +619,8 @@ class Harness:
                 seen.append("All automatic checks passed on the changed files.")
             if self._verify:
                 ok, text = await self._run_verify(task_id, node, cwd, attempt, blocking=whole_task)
+                if direct and not ok and not st.reviewed:
+                    await take_over("verify", text)
                 if whole_task and not ok:
                     failed(text, f"{out.output[:1000]}\n\n{text}")
                     continue
@@ -530,6 +632,16 @@ class Harness:
                 log("harness", "check", {"attempt": attempt, "passed": True, "summary": report, "feedback": "",
                                          "unchecked": not self._verify})
                 return NodeResult(goal, report, True)
+
+            if direct and not st.reviewed:
+                doubt = self._doubts(task_id, node, ev, len(after))
+                log("harness", "review", {"attempt": attempt, **doubt})
+                if not doubt["needed"]:
+                    report = out.output.split("\n---\n[agy-bridge]")[0].strip()
+                    log("harness", "check", {"attempt": attempt, "passed": True, "summary": report, "feedback": "",
+                                             "unchecked": False})
+                    return NodeResult(goal, report, True)
+                seen.append(_DOUBTS[doubt["why"]].format(files=", ".join(doubt["files"])))
 
             links = pages = None
             if self.s.check_sources and proposal.needs_sources:
@@ -560,6 +672,7 @@ class Harness:
             log("orchestrator", "check", {"attempt": attempt, **check.model_dump(exclude={"show_files"})})
             if check.passed:
                 return NodeResult(goal, check.summary or out.output, True)
+            st.reviewed = True
             failed(check.feedback or _FALLBACK, check.summary or out.output)
 
     async def _restore_point(self, task_id, cwd) -> None:
@@ -580,13 +693,13 @@ class Harness:
             st.feedback = _after_error("the run was interrupted", st.feedback)
         if st.session_id and st.feedback:
             log("harness", "probe_send", {"attempt": attempt, "follow_up": st.feedback})
-            out = await self.exec.follow_up(st.session_id, st.feedback, cwd)
+            out = await self._timed(task_id, self._worker, "work", self.exec.follow_up(st.session_id, st.feedback, cwd))
         else:
             prompt = proposal.instructions + briefing.criteria(proposal.success_criteria)
             if st.feedback:
                 prompt += f"\n\nA previous attempt fell short. Feedback:\n{st.feedback}"
             log("harness", "probe_send", {"attempt": attempt, "prompt": prompt})
-            out = await self.exec.run(prompt, cwd)
+            out = await self._timed(task_id, self._worker, "work", self.exec.run(prompt, cwd))
         session_id = out.session_id or st.session_id
         log("executor", "probe_result", {
             "attempt": attempt, "output": out.output, "session_id": session_id, "is_error": out.is_error,
@@ -597,6 +710,37 @@ class Harness:
         else:
             st.session_id, st.attempts, st.pending = session_id, attempt, out
         return out
+
+
+# Why a passing verify command isn't enough by itself, as Claude reads it
+_DOUBTS = {
+    "tests_changed": "The executor worked straight from the user's words, without a plan. It changed files that decide "
+                     "whether that command passes: {files}. So passing is its own mark on its own work. Judge whether the "
+                     "goal is really met, and whether any test was weakened, skipped or made to fit.",
+    "passed_before": "The executor worked straight from the user's words, without a plan. That command already passed "
+                     "before the work began, so passing only shows that nothing broke. Judge from the changes whether the "
+                     "goal itself is met.",
+    "nothing_changed": "The command failed before the run and passes now, but no file in the folder changed. Judge whether "
+                       "the goal is really met.",
+    "big_folder": "The folder has too many files to list them all, so changes to the tests can't be ruled out.",
+}
+
+
+def _since_takeover(events: list[dict]) -> list[dict]:
+    """A step's events since Claude took it over from a direct attempt, or all of them."""
+    at = max((i for i, e in enumerate(events) if e["phase"] == "takeover"), default=-1)
+    return events[at + 1:]
+
+
+def _direct_context(took: dict) -> str:
+    """What Claude should know when it plans after a direct attempt."""
+    return ("The executor has already tried this goal once, straight from the user's words and without a plan, and fell "
+            "short. Its work is still in the working folder. Find out why it fell short and plan how to finish from there; "
+            "start over only if the approach is wrong, and don't weaken tests to make them pass.\n"
+            + ("It ran out of time, so consider splitting the goal.\n" if took["why"] == "timeout" else "")
+            + f"WHAT WENT WRONG:\n{took['problem']}\n"
+            + f"FILES CHANGED SO FAR: {', '.join(took['files']) or 'none'}\n"
+            + (f"THE EXECUTOR'S OWN REPORT (a claim, not proof):\n{took['report']}\n" if took["report"] else ""))
 
 
 _FALLBACK = "The result did not meet the success criteria. Try again."

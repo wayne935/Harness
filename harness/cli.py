@@ -1,7 +1,7 @@
 """Command line entry point.
 
     harness run "Write a CLI that counts words in a file" --cwd ~/scratch/demo
-    harness run "..." --who claude      # Claude alone, or --who antigravity; default: the team
+    harness run "..." --who claude      # Claude alone; or antigravity, or team for both; default: auto
     harness run "..." --mock            # dry run: Claude plans and checks, but nobody does the work
     harness run "..." --cwd DIR --verify "python -m pytest -q"   # must exit 0 for the task to pass
     harness resume <task_id>            # carry on with a paused task (usage limit, Ctrl+C, ...)
@@ -112,8 +112,23 @@ async def _finish(store: Store, task_id: str, executor, go) -> int:
     print(res.result)
     if cited := sources.tally(store.events(task_id)):
         print("\nCited sources: " + ", ".join(f"{n} {k}" for k, n in cited.items() if n))
+    if used := _usage(store, task_id):
+        print("\n" + used)
     print(f"\nSee the full trace with: harness show {task_id}")
     return 0 if res.passed else 1
+
+
+def _usage(store: Store, task_id: str) -> str:
+    """One line on what a task used. Empty for a task from before this was counted."""
+    names = {"claude": ("Claude", "call"), "antigravity": ("Antigravity", "run"), "verify": ("verify command", "run")}
+    used = store.usage(task_id)
+    if not used:
+        return ""
+    if store.task(task_id)["options"].get("route", {}).get("way") == "direct":
+        used = {"claude": {"calls": 0, "seconds": 0}, **used}
+    return "Used: " + ", ".join(
+        f"{names[who][0]} {u['calls']} {names[who][1]}{'' if u['calls'] == 1 else 's'} ({u['seconds']:.0f}s)"
+        for who in names if (u := used.get(who)))
 
 
 def _ask_user(questions: list[dict]) -> list[str]:
@@ -167,6 +182,8 @@ def _show(args, settings: Settings) -> int:
         print(f"No task {args.task_id}", file=sys.stderr)
         return 1
     print(f"[{task['status']}] {task['goal']}")
+    if used := _usage(store, args.task_id):
+        print(used)
     nodes = store.nodes(args.task_id)
     events = store.events(args.task_id)
     for n in nodes:
@@ -336,8 +353,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("goal", nargs="?", help="what to achieve (or use --goal-file)")
     r.add_argument("--goal-file", help="read the goal from a UTF-8 text file, for long specs")
     r.add_argument("--cwd", help="working directory for the executor")
-    r.add_argument("--who", choices=["team", "claude", "antigravity"], default="team",
-                   help="team: Claude plans and checks, Antigravity does the work (default). claude or antigravity: that one "
+    r.add_argument("--who", choices=["auto", "team", "claude", "antigravity"], default="auto",
+                   help="auto (default): like team, but a small task with --verify goes to Antigravity first and Claude steps "
+                   "in when needed. team: Claude plans and checks, Antigravity does the work. claude or antigravity: that one "
                    "does the whole task alone, without a second opinion")
     r.add_argument("--mock", action="store_true", help="dry run: Claude plans and checks, but nobody does the work "
                    "(no Antigravity needed, no files changed)")

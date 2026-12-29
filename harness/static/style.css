@@ -251,6 +251,8 @@ button.todo-item:hover { background: var(--hover); }
 .panel dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; font-size: 13px; }
 .panel dt { color: var(--muted); }
 .panel dd { margin: 0; overflow-wrap: anywhere; text-align: right; }
+.panel .why { color: var(--soft); font-size: 13px; line-height: 1.55; margin: 0 0 10px; }
+.panel dd small { display: block; color: var(--muted); font-size: 12px; }
 .panel .quiet { color: var(--muted); font-size: 13px; }
 
 /* --- lessons and scorecard --- */

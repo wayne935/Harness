@@ -74,7 +74,7 @@ def prepare_workspace(root: Path, round_id: str, task: PracticeTask) -> Path:
     return ws
 
 
-async def grade(task: PracticeTask, ws: Path, orch, timeout: int) -> tuple[bool, str]:
+async def grade(task: PracticeTask, ws: Path, orch, timeout: int, timed=None) -> tuple[bool, str]:
     """Run every check the task defines. Returns (passed, notes)."""
     g, ok, notes = task.grade, True, []
 
@@ -105,7 +105,8 @@ async def grade(task: PracticeTask, ws: Path, orch, timeout: int) -> tuple[bool,
         elif not hasattr(orch, "grade"):
             notes.append("rubric: skipped (orchestrator has no grader)")
         else:
-            verdict = await orch.grade(task.goal, g["rubric"], text)
+            call = orch.grade(task.goal, g["rubric"], text)
+            verdict = await (timed(call) if timed else call)
             ok = ok and verdict.passed
             notes.append(f"rubric: {'pass' if verdict.passed else 'fail'} - {verdict.notes}")
 
@@ -136,7 +137,8 @@ async def _run_tasks(settings, store, make_orch, executor, tasks, round_id, on_p
             goal = f"[practice: {t.id}] {t.goal}\n\nWork only inside the current working directory."
 
             async def grader(tid: str, res: NodeResult, _t=t, _ws=ws, _orch=orch):
-                return await grade(_t, _ws, _orch, settings.grade_timeout)
+                return await grade(_t, _ws, _orch, settings.grade_timeout,
+                                   lambda call: harness._timed(tid, "claude", "grade", call))
 
             task_id, res = await harness.run_task(goal, str(ws), grader=grader)
             passed = res.passed

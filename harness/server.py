@@ -77,8 +77,9 @@ class NewTask(BaseModel):
     goal: str = Field(min_length=1)
     cwd: str | None = None
     mock: bool = False
-    who: Literal["team", "claude", "antigravity"] = Field(
-        "team", description="team: Claude plans and checks, Antigravity does the work. Or give it to one of them alone")
+    who: Literal["auto", "team", "claude", "antigravity"] = Field(
+        "auto", description="auto: like team, but a small task with a verify command goes to Antigravity first and Claude "
+        "steps in when needed. team: Claude plans and checks, Antigravity does the work. Or one of them alone")
     verify: str = Field("", description="Command run in cwd to check the work; must exit 0")
     questions: Literal["ask", "assume", "off"] = Field(
         "off", description="If the goal is unclear: ask the user first, go with Claude's suggestions, or don't look")
@@ -95,6 +96,7 @@ class Preferences(BaseModel):
     learn: bool | None = None
     check_sources: bool | None = None
     restore_points: bool | None = None
+    direct_first: bool | None = None
 
 
 class NewFolder(BaseModel):
@@ -163,6 +165,7 @@ def create_app(
             "max_attempts": settings.max_attempts,
             "agy_configured": bool(settings.agy_command),
             "learn": settings.learn,
+            "direct_first": settings.direct_first,
             "backend": settings.backend,
             "db_path": str(settings.db_path),
         }
@@ -215,7 +218,7 @@ def create_app(
         task = store.task(task_id)
         if not task:
             raise HTTPException(404, "No such task")
-        return {"task": task, "nodes": store.nodes(task_id), "events": store.events(task_id, after)}
+        return {"task": task, "nodes": store.nodes(task_id), "events": store.events(task_id, after), "usage": store.usage(task_id)}
 
     @app.get("/api/lessons")
     async def list_lessons(q: str = "", limit: int = 0, status: str = ""):
