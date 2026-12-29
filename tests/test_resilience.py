@@ -332,7 +332,7 @@ def test_dashboard_pause_and_resume(tmp_path):
 
 
 def test_cli_takes_over_a_task_whose_process_was_killed(tmp_path):
-    """The real thing: a separate `harness run` process, killed without warning, then `harness resume --force`."""
+    """The real thing: a separate `harness run` process, killed without warning, then `harness resume`."""
     import os
     import subprocess
     import sys
@@ -360,15 +360,15 @@ def test_cli_takes_over_a_task_whose_process_was_killed(tmp_path):
     while not (store.tasks() and store.nodes(store.tasks()[0]["id"])):
         assert time.time() < end
         time.sleep(0.05)
+    tid = store.tasks()[0]["id"]
+    cmd, e = cli(fake, "resume", tid)
+    r = subprocess.run(cmd, env=e, capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 1 and "--force" in r.stderr  # still running: not taken over by accident
     p.kill()
     p.wait()
-    tid = store.tasks()[0]["id"]
     assert store.task(tid)["status"] == "running" and store.task(tid)["goal"] == "寫一個程式\n第二行"
 
     cmd, e = cli(fake, "resume", tid)
-    r = subprocess.run(cmd, env=e, capture_output=True, text=True, encoding="utf-8")
-    assert r.returncode == 1 and "--force" in r.stderr
-    cmd, e = cli(fake, "resume", tid, "--force")
     r = subprocess.run(cmd, env=e, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0 and "PASSED" in r.stdout, r.stderr
     assert store.task(tid)["status"] == "succeeded" and "resume" in phases(store, tid)

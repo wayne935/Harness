@@ -15,15 +15,22 @@ from harness.config import Settings
 from mcp.server.mcpserver.exceptions import ToolError
 
 from harness.mcp_server import HarnessAPI, build_server
+from harness.orchestrator import Question
 from harness.server import create_app
 from harness.store import Store
 from test_loop import ScriptedOrchestrator
 
 
+class Asking(ScriptedOrchestrator):
+    async def propose(self, goal, *a, **k):
+        self.questions = [Question(question="Which one?", options=["A", "B"], suggested="A")] if "vague" in goal else []
+        return await super().propose(goal, *a, **k)
+
+
 @pytest.fixture
 def dashboard(tmp_path):
     s = Settings(db_path=tmp_path / "h.db", workspace_root=tmp_path / "ws")
-    app = create_app(s, Store(s.db_path), orchestrator_factory=lambda: ScriptedOrchestrator([False, True, True]))
+    app = create_app(s, Store(s.db_path), orchestrator_factory=lambda: Asking([False, True, True]))
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -144,3 +151,25 @@ def test_add_check_explains_a_rejected_rule(dashboard):
 
     r = asyncio.run(go())
     assert r.is_error and "self-test failed" in r.content[0].text
+
+
+def wait_status(mcp, tid, *wanted):
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        st = call(mcp, "task_status", task_id=tid)
+        if st["status"] in wanted:
+            return st
+        time.sleep(0.1)
+    raise AssertionError(st)
+
+
+def test_questions_are_answered_through_mcp(dashboard):
+    mcp = build_server(HarnessAPI(dashboard, autostart=False))
+    tid = call(mcp, "start_task", goal="something vague", mock=True)["task_id"]
+    st = wait_status(mcp, tid, "waiting")
+    assert st["questions"] == [{"question": "Which one?", "options": ["A", "B"], "suggested": "A"}]
+    assert call(mcp, "answer_questions", task_id=tid, answers=["B"])["task_id"] == tid
+    assert "questions" not in wait_status(mcp, tid, "succeeded", "failed")
+
+    tid = call(mcp, "start_task", goal="something vague", mock=True, unattended=True)["task_id"]
+    wait_status(mcp, tid, "succeeded", "failed")

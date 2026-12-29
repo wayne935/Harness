@@ -31,7 +31,7 @@ from pathlib import Path
 
 from .config import Settings
 from .evidence import run_command
-from .loop import Harness, NodeResult
+from .loop import team_unavailable, Harness, NodeResult
 from .store import Store
 
 DEFAULT_SUITE = Path(__file__).with_name("practice_suite")
@@ -51,7 +51,7 @@ def load_suite(path: Path | str | None = None, only: list[str] | None = None) ->
     folder = Path(path) if path else DEFAULT_SUITE
     tasks = []
     for f in sorted(folder.glob("*.toml")):
-        d = tomllib.loads(f.read_text(encoding="utf-8"))
+        d = tomllib.loads(f.read_text(encoding="utf-8-sig"))
         t = PracticeTask(id=d["id"], category=d.get("category", "coding"), title=d.get("title", d["id"]),
                          goal=d["goal"].strip(), grade=d.get("grade", {}), files=d.get("files", {}))
         if not only or t.id in only:
@@ -116,6 +116,16 @@ async def run_round(settings: Settings, store: Store, make_orch, executor, tasks
                     label: str = "", round_id: str | None = None, on_progress=None) -> str:
     """Run one practice round. `executor` must already be entered (async with)."""
     round_id = round_id or store.create_round(label)
+    try:
+        await _run_tasks(settings, store, make_orch, executor, tasks, round_id, on_progress)
+    except BaseException:  # stopped, or the team can't work now
+        store.finish_round(round_id, "stopped")
+        raise
+    store.finish_round(round_id)
+    return round_id
+
+
+async def _run_tasks(settings, store, make_orch, executor, tasks, round_id, on_progress) -> None:
     for t in tasks:
         started = time.time()
         task_id, self_passed, passed, notes = None, None, False, ""
@@ -134,13 +144,13 @@ async def run_round(settings: Settings, store: Store, make_orch, executor, tasks
                 if e["phase"] == "grade":
                     self_passed, notes = e["payload"]["self_passed"], e["payload"]["notes"]
         except Exception as e:  # one broken task must not stop the round
+            if team_unavailable(e):  # but a usage limit would fail all the rest, and say nothing about the team
+                raise
             notes = f"{type(e).__name__}: {e}"
         runs = sum(1 for e in store.events(task_id) if e["phase"] == "probe_result") if task_id else 0
         store.add_result(round_id, t.id, t.category, task_id, passed, self_passed, runs, time.time() - started, notes)
         if on_progress:
             on_progress(t, passed, runs)
-    store.finish_round(round_id)
-    return round_id
 
 
 def scorecard(store: Store) -> dict:
@@ -181,8 +191,12 @@ def format_report(card: dict) -> str:
             hit = next((x for x in r["results"] if x["practice_id"] == pid), None)
             row.append(" -- " if not hit else (" ok " if hit["passed"] else "FAIL"))
         lines.append(f"{pid:<26}" + "  ".join(row))
-    if len(rounds) >= 2:
-        a, b = rounds[-2], rounds[-1]
+    if any(r["status"] == "stopped" for r in rounds):
+        lines += ["", "Rounds that stopped early are listed but not compared: "
+                  + ", ".join(r["id"] for r in rounds if r["status"] == "stopped")]
+    full = [r for r in rounds if r["status"] == "finished"]
+    if len(full) >= 2:
+        a, b = full[-2], full[-1]
         lines += ["", f"Last round vs previous: pass rate {a['pass_rate']:.0%} -> {b['pass_rate']:.0%}, "
                       f"runs per task {a['avg_runs']:.1f} -> {b['avg_runs']:.1f}"]
     return "\n".join(lines)

@@ -3,6 +3,7 @@ import json
 import os
 import sys
 
+sys.stdin.reconfigure(encoding="utf-8")  # like the real one, whatever the system code page is
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 schema = json.loads(args[args.index("--json-schema") + 1])

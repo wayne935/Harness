@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import fnmatch
+import locale
 import os
 import shlex
 import signal
@@ -32,6 +33,10 @@ MAX_LISTED = 100
 
 # Named in the evidence, but their content is never sent to Claude or written to the log.
 PRIVATE = (".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", "*credential*", "*secret*")
+
+
+# On POSIX a subprocess gets its own process group, so kill_tree can end everything it started.
+NEW_GROUP = {} if os.name == "nt" else {"start_new_session": True}
 
 
 def _private(rel: str) -> bool:
@@ -103,29 +108,42 @@ def collect(root: str | Path, before: Snapshot, after: Snapshot, texts: dict[str
     return {"added": added, "modified": modified, "deleted": deleted, "text": "\n".join(lines)}
 
 
+def decode(raw: bytes) -> str:
+    """Output of a program: UTF-8, or else the system code page (cmd.exe's own messages on Windows)."""
+    for enc in ("utf-8", locale.getencoding()):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    return raw.decode("utf-8", "replace")
+
+
 async def run_command(command: str, cwd: str | Path, timeout: float) -> tuple[int | None, str]:
     """Run a shell command. Returns (exit code, output); the code is None if it timed out.
 
     `{python}` in the command stands for the harness's own interpreter."""
     py = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
-    group = {} if os.name == "nt" else {"start_new_session": True}
+    # On Windows a Python program writing to a pipe uses the system code page, so printing a character
+    # outside it (a check mark, say) would crash the program and look like a failed check.
+    env = {"PYTHONIOENCODING": "utf-8", **os.environ}
     proc = await asyncio.create_subprocess_shell(
-        command.replace("{python}", py), cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **group,
+        command.replace("{python}", py), cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **NEW_GROUP,
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        await _kill_tree(proc)
+        await kill_tree(proc)
         return None, f"timed out after {timeout:g}s"
     except BaseException:
-        await _kill_tree(proc)
+        await kill_tree(proc)
         raise
-    return proc.returncode, out.decode("utf-8", "replace")
+    return proc.returncode, decode(out)
 
 
-async def _kill_tree(proc) -> None:
-    """Stop the shell and whatever it started (a hung test run would otherwise live on)."""
+async def kill_tree(proc) -> None:
+    """Stop a process and whatever it started. On Windows `claude` is a .cmd that starts node, and
+    a verify command is a shell, so ending only the direct child would leave the real work running."""
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)

@@ -3,19 +3,20 @@
 > **At a glance** — A local agent harness where one AI plans and checks the work while another executes it, and the system keeps a playbook of lessons so later tasks go better.
 >
 > - **What I built:** a Propose → Probe → Compose task loop, a SQLite event log, a live FastAPI dashboard, a lesson-learning loop with a scoreboard, and an MCP server for Claude Desktop.
-> - **Engineering quality:** Python 3.11+, 75+ automated tests (run with fake AI back ends, so no subscription is needed to test).
+> - **Engineering quality:** Python 3.11+, 150+ automated tests (run with fake AI back ends, so no subscription is needed to test).
 > - **Try the tests:** `pip install -e ".[dev]" pytest` then `pytest`.
 > - Running real tasks needs a Claude subscription and the Antigravity CLI; setup is below.
 
 
 A local, general-purpose agent harness. **Claude orchestrates, Antigravity executes**, and the team is meant to get better with every task.
 
-It follows a two-level recursion:
+It follows a two-level recursion. The names come from Google's [Harness²](https://github.com/google-research/harness2) ([paper](https://arxiv.org/abs/2610.14224)), but Level 1 works differently: Harness² edits the agent's own setup (prompts, tools, skills), reruns the same task with each version and merges the edits that helped. This project leaves the setup alone and splits the *task* into smaller, checkable goals. Only lessons and automatic checks carry over to later tasks.
 
 - **Level 1, task-level recursion: Propose → Probe → Compose** (built, step 1)
   - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
   - **Probe:** Antigravity attempts an atomic goal through the agy-bridge MCP server. Claude checks the output against success criteria and, if it falls short, sends targeted feedback as a follow-up in the same Antigravity session. Up to `HARNESS_MAX_ATTEMPTS` tries.
   - **Evidence:** Claude doesn't have to take Antigravity's word for it. After every run the harness compares the working folder with how it was before the step, and gives Claude the list of added, modified and deleted files with diffs, plus the result of your **verify command** if you set one (see [Verify, pause and resume](#verify-pause-and-resume)).
+  - **Sources:** when a step's facts need sources (research, comparisons), the harness opens the pages the answer cites and Claude judges each important statement against its page, so a link that opens but says something else is caught (see [Checking cited sources](#checking-cited-sources)).
   - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
   - **Replan and repair:** when a sub-goal fails, or Compose finds a gap, Claude decides whether to carry on, replace the remaining sub-goals, or stop. When the final checks fail on a split task, the problems go back to Antigravity as a repair step. Both are limited by `HARNESS_MAX_REPLANS`.
 - **Level 2, cross-task recursion: Reflect → Update** (built, step 3)
@@ -163,16 +164,20 @@ harness serve
 
 Then go to http://127.0.0.1:8765 in your browser. Leave that window open (Ctrl+C stops it).
 
-In a second window (`cd $HOME\Harness`, then `.\.venv\Scripts\Activate.ps1`), try a task. Start with the executor faked, so only Claude runs:
+**First, without Antigravity.** Tick **Mock executor**, type "Outline a plan for a CLI that counts words in a file" and press Enter. Only Claude works; nothing on your computer changes.
 
-```powershell
-harness run "Outline a plan for a CLI that counts words in a file" --mock
-```
-
-Then a real run with Antigravity, inside a folder it may change:
+**Then for real**, in a folder it may change. Make one in a second PowerShell window:
 
 ```powershell
 mkdir $HOME\scratch\demo -Force
+```
+
+Back in the browser, choose that folder with **Folder**, type "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" and press Enter. You can watch who has the work, answer Claude if it asks something, and stop at any time.
+
+The same from the command line (`cd $HOME\Harness`, then `.\.venv\Scripts\Activate.ps1`):
+
+```powershell
+harness run "Outline a plan for a CLI that counts words in a file" --mock
 harness run "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" --cwd $HOME\scratch\demo
 ```
 
@@ -207,6 +212,7 @@ You can chat with Claude in the Claude Desktop app and let it hand work to the h
 |---|---|
 | `start_task` | Starts a task in the background and returns its id and dashboard link at once |
 | `task_status` | Status, step counts, recent events, the result and what the team learned |
+| `answer_questions` | Answers the questions a waiting task asked, so the work starts |
 | `resume_task` | Carries on with a paused task |
 | `list_tasks` | Recent tasks |
 | `find_lessons` | Lessons that fit a few words about the job |
@@ -306,19 +312,48 @@ harness serve             # dashboard at http://127.0.0.1:8765
 harness doctor            # check Claude, agy-bridge and your config
 ```
 
+## Questions before the work starts
+
+When a goal leaves something open that would change the result, Claude can ask up to 3 questions first, each with a suggested answer. Clear goals start at once.
+
+- **On the dashboard**, the task waits, marked with a question mark, until you pick answers, write your own, or press **Go with the suggestions**. For work you leave running, tick **Don't wait for me** when you start it: Claude then uses its own suggestions, and the task shows which ones. The same tick lets the task carry on after a [usage limit](#verify-pause-and-resume).
+- **In Claude Desktop**, the questions come with `task_status`, and `answer_questions` answers them. `start_task(unattended=true)` is the same as "Don't wait for me".
+- **On the command line** it is off unless you ask for it:
+
+```powershell
+harness run "Export the orders" --cwd C:\work\app --questions ask                  # wait for answers
+harness run "Export the orders" --cwd C:\work\app --questions assume --auto-resume  # leave it running
+harness answer <task_id>                                               # Enter takes the suggested answer
+```
+
+Your answers go with every later step and are what the result is judged against. Nothing is executed while a task waits, and an answer different from the suggestion makes Claude plan again.
+
 ## Verify, pause and resume
 
 ```powershell
 harness run "Add CSV export to the app" --cwd C:\work\app --verify "python -m pytest -q"
 harness run --goal-file spec.md --cwd C:\work\app      # a long goal from a file
 harness resume <task_id>                                # carry on with a paused task
-harness resume <task_id> --force                        # ...left "running" by a closed window or a crash
+harness resume <task_id> --force                        # ...still marked running although nothing runs it
 ```
 
 - **Verify command:** the harness runs it in the working folder after each step and shows Claude the result. It must exit 0 at the end for the task to pass, whatever Claude thinks. When it fails, the output goes straight back to Antigravity. It is a shell command on your computer, so it only ever comes from you: the command line or the dashboard form. Claude Desktop can't set one, and the harness never runs a command an agent suggested.
 - **Pause:** if Claude can't be reached (for example, a usage limit), if Antigravity errors twice in a row, or if you press Ctrl+C, the task becomes `paused` instead of failed. Short-lived Claude errors are retried first.
+- **After a usage limit:** Claude's message says when the limit resets. A task started with **Don't wait for me** (or `--auto-resume`) carries on by itself a couple of minutes later, as long as `harness serve` is running and the computer is awake; after sleep it carries on when it wakes. This is off otherwise, because it uses up your new allowance. A paused task shows the time, and one click turns it on or off for that task. Antigravity limits and practice rounds don't resume by themselves; a practice round that hits a limit stops and isn't compared with full rounds.
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
 - **What Claude sees:** diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
+
+## Checking cited sources
+
+A research answer can have links that open and still don't say what they are cited for. When Claude's plan marks a step as needing sources, the harness opens up to 12 cited pages itself and shows Claude the relevant parts during the normal check, so it costs no extra Claude call, only a longer one. Each important statement ends up as:
+
+- **supported:** the page says so. Claude must quote the passage, and the harness checks that the quote really is on the page.
+- **not supported:** the page says something else, or doesn't exist. This goes back to Antigravity to find a better source, correct the statement or remove it.
+- **not verified:** the page couldn't be read, or the shown part doesn't settle it. This doesn't fail the task, but it is listed under the result so you know what to look at yourself.
+
+Limits: PDFs, pages behind a login and pages that only work with JavaScript can't be read. When Claude combines several steps into one result, the statements were checked in the steps, not again in the combined text. The harness connects directly, so behind a required proxy every source shows as not verified.
+
+Only public web addresses are opened, never this computer or your local network, also not through a redirect. Page text is treated as material to judge, never as instructions. Set `check_sources = false` to turn it off.
 
 A bigger test for the team, with hidden acceptance tests and a control group, is in [`benchmarks/ledger`](benchmarks/ledger/README.md). A harder one, four change requests to an existing system, is in [`benchmarks/depot`](benchmarks/depot/README.md).
 
@@ -326,12 +361,16 @@ A bigger test for the team, with hidden acceptance tests and a control group, is
 
 ![Dashboard](docs/dashboard.png)
 
-`harness serve` opens a local page that shows, for each task:
+`harness serve` opens a local page, laid out like a chat app: your tasks on the left, the one you picked in the middle, its overview on the right.
 
-- **The goal tree:** every Propose → Probe → Compose node, whether Claude split it or ran it atomically, how many Antigravity runs it took, and whether it passed.
-- **The timeline:** every step in order, colour-coded by who did it (Claude, Antigravity, or the harness), with the full prompts, outputs and check feedback behind "details". Click a goal in the tree to see only its steps.
-- **A form to start a new task**, with an option to fake the executor.
-- **The Lessons page:** the playbook, with how often each lesson was used, its success rate, how often reflections reinforced it, and its full history (added, used, revised, retired) linked back to tasks. Retire or restore lessons by hand.
+- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command, "Don't wait for me" and mock executor are buttons under the text.
+- **A task** reads top to bottom: your request, Claude's plan, one box per step, the result, and what the team learned. The dot on each line says who did it (orange Claude, blue Antigravity, hollow the harness); click a line for the full prompt, output, diff or feedback. Finished steps fold away, and failed ones stay open. While it runs, the last line says who has the work now and for how long.
+- **The overview** lists the plan, including steps that haven't started, the files changed, and the folder, verify command and id. Click a step to jump to it.
+- **Lessons:** the playbook, with how often each lesson was used, how many of those tasks succeeded, how often reflections confirmed it, and its history linked back to tasks. Retire or restore lessons and automatic checks by hand.
+
+**Stop** next to a running task ends it at once, including the Claude and Antigravity processes it started. The task is then paused, and **Resume** carries on from the last finished step. A practice round has its own Stop on the Scorecard page. A task started with `harness run` is stopped with Ctrl+C in its own window.
+
+The page is in Traditional Chinese when your browser is set to Chinese, and in English otherwise; switch at the bottom of the sidebar. Ctrl+B hides the sidebar. Light or dark follows your system.
 
 ![Lessons](docs/lessons.png)
 
@@ -386,6 +425,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `max_subtasks` | `HARNESS_MAX_SUBTASKS` | `5` | Max sub-goals per split |
 | `max_replans` | `HARNESS_MAX_REPLANS` | `2` | New plans per split goal after a failure, and repair rounds at the end |
 | `claude_retries` | `HARNESS_CLAUDE_RETRIES` | `2` | Retries of a failed Claude call before the task is paused |
+| `check_sources` | `HARNESS_CHECK_SOURCES` | `true` | Open the pages a research answer cites and check that they say so |
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
 | `recall_limit` | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
@@ -405,18 +445,22 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
 | `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
+| `harness/sources.py` | Opens cited public web pages and settles which statements they back |
+| `harness/limits.py` | Reads when a Claude usage limit resets |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |
 | `harness/mcp_server.py` | MCP server for Claude Desktop, a thin client over the dashboard API |
 | `claude-desktop/` | Desktop config example and the `harness` Skill |
-| `harness/static/index.html` | Dashboard page (plain HTML/JS, no build step) |
+| `harness/static/` | Dashboard page: `index.html`, `style.css`, `app.js` (no build step) |
 | `harness/config.py` | Settings from `harness.toml` and environment variables |
-| `harness/cli.py` | `harness run / resume / list / show / lessons / checks / practice / serve / doctor / mcp` |
+| `harness/cli.py` | `harness run / answer / resume / list / show / lessons / checks / practice / serve / doctor / mcp` |
 
 ## Tests
 
 ```bash
 pytest
 ```
+
+On a pull request, GitHub Actions runs them on Windows (`.github/workflows/tests.yml`).
 
 Tests use a scripted fake orchestrator and a fake agy-bridge MCP server, and a fake `claude` CLI, so they cost nothing and need no login or API key.

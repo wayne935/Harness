@@ -11,6 +11,7 @@ Tables:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
@@ -22,11 +23,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     goal TEXT NOT NULL,
     cwd TEXT,
-    status TEXT NOT NULL,          -- running | paused | succeeded | failed
+    status TEXT NOT NULL,          -- running | waiting (for answers) | paused | succeeded | failed
     result TEXT,
     created_at REAL NOT NULL,
     finished_at REAL,
-    options TEXT NOT NULL DEFAULT '{}'  -- JSON: verify command, mock executor
+    options TEXT NOT NULL DEFAULT '{}',  -- JSON: verify command, mock executor
+    pid INTEGER,                   -- the process running it, to notice when that is gone
+    resume_at REAL                 -- paused by a usage limit: when the dashboard carries on by itself
 );
 -- What the working folder looked like when a step began, so a resumed step can still tell
 -- what changed. node_id '' is the whole task. Deleted when the task finishes.
@@ -138,6 +141,32 @@ def _id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def process_alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":  # os.kill(pid, 0) would end the process on Windows
+        import ctypes
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it exists, but isn't ours
+        try:
+            return k.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: still running
+        finally:
+            k.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 class Store:
     def __init__(self, path: Path | str = "harness.db"):
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
@@ -146,17 +175,19 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
-        if "options" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}:
-            # a harness.db from before tasks had options
-            self.conn.execute("ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
+        # columns added after the first version, for a harness.db from before
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}
+        for name, kind in (("options", "TEXT NOT NULL DEFAULT '{}'"), ("pid", "INTEGER"), ("resume_at", "REAL")):
+            if name not in have:
+                self.conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
         self.conn.commit()
 
     # --- tasks -------------------------------------------------------------
     def create_task(self, goal: str, cwd: str | None, options: dict | None = None) -> str:
         tid = _id()
         self.conn.execute(
-            "INSERT INTO tasks (id, goal, cwd, status, created_at, options) VALUES (?, ?, ?, 'running', ?, ?)",
-            (tid, goal, cwd, time.time(), json.dumps(options or {}, ensure_ascii=False)),
+            "INSERT INTO tasks (id, goal, cwd, status, created_at, options, pid) VALUES (?, ?, ?, 'running', ?, ?, ?)",
+            (tid, goal, cwd, time.time(), json.dumps(options or {}, ensure_ascii=False), os.getpid()),
         )
         self.conn.commit()
         return tid
@@ -166,18 +197,33 @@ class Store:
             "UPDATE tasks SET status = ?, result = ?, finished_at = ? WHERE id = ?",
             (status, result, time.time(), task_id),
         )
-        if status != "paused":
+        if status not in ("paused", "waiting"):
             self.conn.execute("DELETE FROM snapshots WHERE task_id = ?", (task_id,))
         self.conn.commit()
 
-    def claim_paused(self, task_id: str, force: bool = False) -> bool:
-        """Mark a paused task as running again. False if it isn't paused (so two resumes can't both start).
+    def claim_paused(self, task_id: str, force: bool = False, status: str = "paused") -> bool:
+        """Mark a paused (or waiting) task as running again. False if it isn't (so two resumes can't both start).
         `force` also takes over a task still marked running, left behind by a crash or a closed window."""
         cur = self.conn.execute(
-            "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL WHERE id = ? AND "
-            + ("status IN ('paused', 'running')" if force else "status = 'paused'"), (task_id,))
+            "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL, resume_at = NULL, pid = ? WHERE id = ? AND "
+            + ("status IN ('paused', 'running')" if force else "status = ?"),
+            (os.getpid(), task_id) if force else (os.getpid(), task_id, status))
         self.conn.commit()
         return cur.rowcount == 1
+
+    def set_option(self, task_id: str, name: str, value) -> None:
+        options = {**self.task(task_id)["options"], name: value}
+        self.conn.execute("UPDATE tasks SET options = ? WHERE id = ?", (json.dumps(options, ensure_ascii=False), task_id))
+        self.conn.commit()
+
+    def set_resume_at(self, task_id: str, at: float | None) -> None:
+        self.conn.execute("UPDATE tasks SET resume_at = ? WHERE id = ? AND status = 'paused'", (at, task_id))
+        self.conn.commit()
+
+    def due(self, now: float) -> list[str]:
+        """Tasks paused by a usage limit that is over by now, oldest first."""
+        return [r["id"] for r in self.conn.execute(
+            "SELECT id FROM tasks WHERE status = 'paused' AND resume_at <= ? ORDER BY created_at", (now,))]
 
     def save_snapshot(self, task_id: str, node_id: str, snap: dict) -> None:
         self.conn.execute("INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?)", (task_id, node_id, json.dumps(snap)))
@@ -187,6 +233,11 @@ class Store:
         row = self.conn.execute("SELECT data FROM snapshots WHERE task_id = ? AND node_id = ?",
                                 (task_id, node_id)).fetchone()
         return {k: tuple(v) for k, v in json.loads(row[0]).items()} if row else None
+
+    def orphans(self) -> list[str]:
+        """Tasks still marked running whose process is gone (window closed, crash, power cut)."""
+        rows = self.conn.execute("SELECT id, pid FROM tasks WHERE status = 'running' AND pid IS NOT NULL").fetchall()
+        return [r["id"] for r in rows if not process_alive(r["pid"])]
 
     # --- nodes -------------------------------------------------------------
     def create_node(self, task_id: str, parent_id: str | None, depth: int, goal: str) -> str:
@@ -368,9 +419,10 @@ class Store:
         self.conn.commit()
         return rid
 
-    def finish_round(self, round_id: str) -> None:
-        self.conn.execute("UPDATE practice_rounds SET status = 'finished', finished_at = ? WHERE id = ?",
-                          (time.time(), round_id))
+    def finish_round(self, round_id: str, status: str = "finished") -> None:
+        """`stopped`: it ended early, so its numbers can't be compared with a full round."""
+        self.conn.execute("UPDATE practice_rounds SET status = ?, finished_at = ? WHERE id = ?",
+                          (status, time.time(), round_id))
         self.conn.commit()
 
     def add_result(self, round_id: str, practice_id: str, category: str, task_id: str | None, passed: bool,

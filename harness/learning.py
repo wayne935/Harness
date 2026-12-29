@@ -90,6 +90,9 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
                 lines += [f"{ind}  sub-goal: {s}" for s in p["subgoals"]]
             else:
                 lines.append(f"{ind}  criteria: {'; '.join(p['success_criteria'])}")
+        elif ph == "answers":
+            who = "ASSUMED (nobody was asked)" if p["assumed"] else "ANSWERED BY THE USER"
+            lines += [f"{ind}{who}: {a['question']} -> {a['answer']}" for a in p["answers"]]
         elif ph == "recall":
             lines.append(f"{ind}RECALLED LESSONS: {', '.join(x['id'] for x in p['lessons'])}")
         elif ph == "probe_send" and p.get("follow_up"):
@@ -112,6 +115,9 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
         elif ph == "evidence":
             lines.append(f"{ind}FILES CHANGED #{p['attempt']}: {len(p['added'])} added, {len(p['modified'])} modified, "
                          f"{len(p['deleted'])} deleted: {', '.join((p['added'] + p['modified'] + p['deleted'])[:15])}")
+        elif ph == "sources":
+            n = {v: sum(c["verdict"] == v for c in p["claims"]) for v in ("supported", "unsupported", "unverified")}
+            lines.append(f"{ind}SOURCES #{p['attempt']}: " + ", ".join(f"{k} {v}" for v, k in n.items()))
         elif ph == "verify":
             lines.append(f"{ind}VERIFY COMMAND {p['command']}: {'PASS' if p['passed'] else 'FAIL - ' + p['output'][-500:]}")
         elif ph == "replan":
@@ -209,6 +215,11 @@ def _promote(store: Store, task_id: str, op: LessonOp, les: dict, ctx: dict) -> 
     return cid, why
 
 
+def _same(a: str, b: str) -> bool:
+    """The same lesson, apart from case, spacing and punctuation."""
+    return re.sub(r"[\W_]+", "", a).lower() == re.sub(r"[\W_]+", "", b).lower()
+
+
 def apply_updates(store: Store, task_id: str, ops: list[LessonOp], max_new: int = 3, ctx: dict | None = None,
                   max_promote: int = 1) -> dict:
     """Apply Claude's playbook edits. Unknown ids are skipped, and new lessons are capped per task.
@@ -224,6 +235,11 @@ def apply_updates(store: Store, task_id: str, ops: list[LessonOp], max_new: int 
         if op.action == "add":
             if len(applied["add"]) >= max_new or not op.text.strip():
                 skip(op, "too many new lessons" if op.text.strip() else "empty text")
+                continue
+            same = next((x for x in store.lessons("active") if _same(x["text"], op.text)), None)
+            if same:  # Claude only sees the lessons that seem related, so it can miss that this one exists
+                store.update_lesson(same["id"], task_id, "reinforce", op.reason, reinforced=same["reinforced"] + 1)
+                applied["reinforce"].append(same["id"])
                 continue
             applied["add"].append(store.add_lesson(op.text.strip(), op.applies_when.strip(), task_id, op.reason))
             continue

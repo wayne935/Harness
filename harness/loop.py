@@ -37,24 +37,36 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from dataclasses import dataclass
 
 from . import checks as checklib
-from . import evidence, learning
+from . import evidence, learning, limits, sources
 from .config import Settings
 from .executor import ExecResult, Executor
-from .orchestrator import Composition, Orchestrator, Proposal, Replan
+from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
 from .store import Store
 
 MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
 
 # Claude errors where trying again in a few seconds can't help
-_NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|declined",
+_NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|oauth|/login|declined",
                        re.IGNORECASE)
+
+
+_SIGN_IN = re.compile(r"not logged in|invalid api key|authentication|oauth|please run /login", re.IGNORECASE)
 
 
 class ExecutorUnavailable(RuntimeError):
     """Antigravity keeps erroring; pausing beats burning through the rest of the plan."""
+
+
+class NeedsAnswers(Exception):
+    """Claude has questions for the user. The task waits until they are answered."""
+
+
+class Orphaned(RuntimeError):
+    """The window or computer running the task was closed."""
 
 
 class CannotResume(ValueError):
@@ -88,6 +100,9 @@ class Harness:
         self.exec = executor
         self._goal = ""  # the task's top-level goal; checks match against it
         self._verify = ""  # the task's verify command
+        self._pages: dict[str, sources.Page] = {}  # cited pages already opened
+        self._questions = "off"  # what to do with Claude's questions: ask | assume | off
+        self._decisions = ""  # the user's answers (or the assumed ones), as text for every plan
 
     async def run_task(self, goal: str, cwd: str | None = None, task_id: str | None = None,
                        grader=None, verify: str | None = None) -> tuple[str, NodeResult]:
@@ -113,6 +128,10 @@ class Harness:
         task = self.store.task(task_id)
         goal, cwd = task["goal"], task["cwd"]
         self._goal, self._verify = goal, (task["options"].get("verify") or "") if cwd else ""
+        self._questions = task["options"].get("questions") or "off"
+        # also for a task resumed after its first step finished, for example in the middle of a repair
+        given = next((e["payload"] for e in self.store.events(task_id) if e["phase"] == "answers"), None)
+        self._decisions = _decisions(given) if given else ""
         try:
             task_before = await self._baseline(task_id, "", cwd)
             root = next((n for n in self.store.nodes(task_id) if n["parent_id"] is None), None)
@@ -126,6 +145,9 @@ class Harness:
                     passed, notes = False, f"grader crashed: {type(e).__name__}: {e}"
                 self.store.log(task_id, None, "harness", "grade", {"passed": passed, "self_passed": self_passed, "notes": notes})
                 res = NodeResult(res.goal, res.result, passed)
+        except NeedsAnswers:
+            self.store.finish_task(task_id, "waiting", None)
+            return task_id, NodeResult(goal, "", False)
         except BaseException as e:  # also Ctrl+C and the dashboard shutting down
             pause(self.store, task_id, e)
             raise
@@ -165,7 +187,7 @@ class Harness:
             self.store.log(task_id, None, "harness", "repair", {"round": used, "problem": problem})
             fix = Proposal(
                 approach="Fix what the final checks on the whole task found.", kind="atomic", subgoals=[],
-                instructions=f"The work for this goal is already in the working folder:\n{res.goal}\n\n"
+                instructions=f"The work for this goal is already in the working folder:\n{self._with_decisions(res.goal)}\n\n"
                              f"Final checks on the whole result found problems:\n{problem}\n\n"
                              "Fix the cause in the existing work. Keep what already works, and don't weaken or "
                              "delete tests to make them pass.",
@@ -266,11 +288,14 @@ class Harness:
         nid = node["id"] if node else self.store.create_node(task_id, parent_id, depth, goal)
         repair = preset is not None or bool(node and node["kind"] == "repair")
 
-        proposal = next((Proposal.model_validate(e["payload"]) for e in past if e["phase"] == "propose"), None)
+        proposal = next((Proposal.model_validate(e["payload"]) for e in reversed(past) if e["phase"] == "propose"), None)
+        ask = depth == 0 and self._questions != "off"
         if proposal is None:
-            proposal = preset or await self._propose(task_id, nid, goal, context, depth, cwd)
+            proposal = preset or await self._propose(task_id, nid, goal, context, depth, cwd, ask)
             # log first: a node whose kind is set always has its proposal in the log
             self.store.log(task_id, nid, "harness" if preset else "orchestrator", "propose", proposal.model_dump())
+        if ask:
+            goal, proposal = await self._settle(task_id, nid, goal, context, cwd, proposal)
         if node is None or node["kind"] is None:
             self.store.set_node_kind(nid, "repair" if preset else proposal.kind)
 
@@ -281,10 +306,36 @@ class Harness:
         self.store.finish_node(nid, "succeeded" if res.passed else "failed", res.result)
         return res
 
+    async def _settle(self, task_id, node, goal, context, cwd, proposal) -> tuple[str, Proposal]:
+        """Get Claude's questions about the task answered before any work starts.
+        Returns the goal with the decisions added, and the plan that fits them."""
+        past = self._events(task_id, node)
+        asked = next((e["payload"]["questions"] for e in past if e["phase"] == "propose" and e["payload"].get("questions")), None)
+        if not asked:
+            return goal, proposal
+        given = next((e for e in past if e["phase"] == "answers"), None)
+        if given is None:
+            if self._questions == "ask":
+                raise NeedsAnswers
+            answers = answer(asked, None)
+            self.store.log(task_id, node, "harness", "answers", answers)
+        else:
+            answers = given["payload"]
+        self._decisions = _decisions(answers)
+        goal = f"{goal}\n\n{self._decisions}"
+        planned_after = given is not None and any(e["phase"] == "propose" and e["id"] > given["id"] for e in past)
+        if answers["changed"] and not planned_after:  # the plan was made for the suggested answers
+            proposal = await self._propose(task_id, node, goal, context, 0, cwd)
+            self.store.log(task_id, node, "orchestrator", "propose", proposal.model_dump())
+        return goal, proposal
+
+    def _with_decisions(self, goal: str) -> str:
+        return goal if not self._decisions or self._decisions in goal else f"{goal}\n\n{self._decisions}"
+
     def _events(self, task_id, node) -> list[dict]:
         return [e for e in self.store.events(task_id) if e["node_id"] == node]
 
-    async def _propose(self, task_id, node, goal, context, depth, cwd) -> Proposal:
+    async def _propose(self, task_id, node, goal, context, depth, cwd, ask=False) -> Proposal:
         # --- Recall (Level 2 feeding Level 1) -----------------------------------
         recalled = learning.recall(self.store, goal, self.s.recall_limit)
         if recalled:
@@ -301,8 +352,10 @@ class Harness:
         if self._verify:
             context += (f"\nWhen the whole task is done, the harness runs `{self._verify}` in the working folder; "
                         "it must exit 0.")
+        if self._decisions and depth > 0:
+            context += f"\n{self._decisions}"
         return await self._ask(task_id, node, self.orch.propose, goal, context, depth, self.s.max_depth,
-                               self.s.max_subtasks, lessons=lessons)
+                               self.s.max_subtasks, lessons=lessons, **({"ask": True} if ask else {}))
 
     async def _split(self, task_id, node, goal, proposal, depth, cwd, past) -> NodeResult:
         """Recurse into the sub-goals, replanning when one fails, then Compose."""
@@ -429,12 +482,13 @@ class Harness:
                 failed(gate[1], f"{out.output[:1000]}\n\n{gate[1]}")
                 continue
 
-            seen = []
+            seen, changed = [], []
             if before is not None:
                 after = await asyncio.to_thread(checklib.snapshot, cwd)
                 ev = await asyncio.to_thread(evidence.collect, cwd, before, after, texts)
                 log("harness", "evidence", {"attempt": attempt, **ev})
                 seen.append(ev["text"])
+                changed = ev["added"] + ev["modified"]
             if gate is not None:
                 seen.append("All automatic checks passed on the changed files.")
             if self._verify:
@@ -445,7 +499,23 @@ class Harness:
                 seen.append(text + ("" if whole_task else "\n(This command is for the whole task. While other parts are "
                                     "unfinished it may fail for reasons outside this goal.)"))
 
-            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output, evidence="\n\n".join(seen))
+            links = pages = None
+            if self.s.check_sources and proposal.needs_sources:
+                links = await asyncio.to_thread(sources.collect, out.output, cwd, changed, texts)
+                pages = await sources.open_all(links, self._pages)
+                if not links:
+                    seen.append("The answer cites no web pages.")
+            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output, evidence="\n\n".join(seen),
+                                    **({"sources": sources.for_claude(links, pages)} if links else {}))
+            if links:
+                claims = sources.settle([c.model_dump() for c in getattr(check, "claims", [])], pages)
+                log("harness", "sources", {"attempt": attempt, "claims": claims, "pages": [
+                    {"url": p.url, "title": p.title, "state": p.state, "note": p.note} for p in pages]})
+                check = Check(passed=check.passed, summary=check.summary, feedback=check.feedback)
+                wrong = sources.feedback(claims)
+                if wrong:  # whatever Claude decided overall
+                    check.feedback = wrong if check.passed else f"{check.feedback}\n\n{wrong}".strip()
+                    check.passed = False
             log("orchestrator", "check", {"attempt": attempt, **check.model_dump()})
             if check.passed:
                 return NodeResult(goal, check.summary or out.output, True)
@@ -491,8 +561,54 @@ def _after_error(error: str, feedback: str) -> str:
             "there first, then finish the job." + (f"\n\nEarlier feedback:\n{earlier}" if earlier else ""))
 
 
+def _decisions(answers: dict) -> str:
+    return "Decisions for this task:\n" + "\n".join(f"- {a['question']} {a['answer']}" for a in answers["answers"])
+
+
+def team_unavailable(error: Exception) -> bool:
+    """Claude or Antigravity can't work now (a usage limit, a login), so the next task would end the same way."""
+    return isinstance(error, ExecutorUnavailable) or bool(_NO_RETRY.search(str(error)))
+
+
+def answer(questions: list[dict], given: list[str] | None) -> dict:
+    """The `answers` event: one answer per question, the suggested one where none was given."""
+    given = [(g or "").strip()[:2000] for g in given or []] + [""] * len(questions)
+    answers = [{"question": q["question"], "answer": g or q["suggested"]} for q, g in zip(questions, given)]
+    return {"answers": answers, "assumed": not any(given),
+            "changed": any(a["answer"] != q["suggested"] for a, q in zip(answers, questions))}
+
+
+def open_questions(store: Store, task_id: str) -> list[dict]:
+    """What a waiting task wants to know: [{question, options, suggested}]."""
+    if store.task(task_id)["status"] != "waiting":
+        return []
+    return next(e["payload"]["questions"] for e in reversed(store.events(task_id)) if e["phase"] == "propose")
+
+
+def submit_answers(store: Store, task_id: str, given: list[str] | None) -> None:
+    """Answer a waiting task (None or blanks: take the suggestions) and claim it, ready for resume_task."""
+    task = store.task(task_id)
+    if not task:
+        raise CannotResume(f"No task {task_id}")
+    questions = open_questions(store, task_id)
+    if task["cwd"] and not os.path.isdir(task["cwd"]):
+        raise CannotResume(f"The task's working folder is gone: {task['cwd']}")
+    if not questions or not store.claim_paused(task_id, status="waiting"):
+        raise CannotResume("This task isn't waiting for answers.")
+    node = next(n["id"] for n in store.nodes(task_id) if n["parent_id"] is None)
+    # `assumed` means nobody was asked; here the user chose, even if they chose the suggestions
+    store.log(task_id, node, "harness", "answers", {**answer(questions, given), "assumed": False})
+
+
+def pause_orphans(store: Store) -> None:
+    """Pause tasks whose process died without a chance to do it, so they can be resumed."""
+    for tid in store.orphans():
+        pause(store, tid, Orphaned())
+
+
 def claim(store: Store, task_id: str, force: bool = False) -> dict:
     """Take a paused task for resuming. Raises CannotResume with a readable reason."""
+    pause_orphans(store)
     task = store.task(task_id)
     if not task:
         raise CannotResume(f"No task {task_id}")
@@ -502,12 +618,29 @@ def claim(store: Store, task_id: str, force: bool = False) -> dict:
         if task["status"] == "running":
             raise CannotResume("The task is marked as running. If the window or computer running it was closed, take it "
                                f"over with: harness resume {task_id} --force")
+        if task["status"] == "waiting":
+            raise CannotResume("The task is waiting for your answers. Answer them on the dashboard, or with: "
+                               f"harness answer {task_id}")
         raise CannotResume(f"Only a paused task can be resumed; this one is {task['status']}.")
     return task
 
 
 def pause(store: Store, task_id: str, error: BaseException) -> None:
-    why = "stopped by hand or by the dashboard closing" if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt)) \
-        else f"{type(error).__name__}: {error}"
-    store.log(task_id, None, "harness", "paused", {"error": why})
+    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt)):
+        why = "stopped by hand or by the dashboard closing"
+    elif isinstance(error, Orphaned):
+        why = "the window or computer running it was closed"
+    elif _SIGN_IN.search(str(error)):
+        why = f"Claude isn't signed in. Run `claude` in a terminal, sign in with /login, then resume. ({error})"
+    elif type(error) is RuntimeError:  # our own errors, already written for a person
+        why = str(error)
+    else:
+        why = f"{type(error).__name__}: {error}"
+    # a practice task belongs to a round that has moved on; carrying on later would do nothing for its score
+    task = store.task(task_id)
+    at = None if task["goal"].startswith("[practice: ") or not isinstance(error, Exception) \
+        else limits.resume_at(str(error), time.time())
+    store.log(task_id, None, "harness", "paused", {"error": why, "limit_over_at": at})
     store.finish_task(task_id, "paused", f"Paused: {why}\n\nFinished steps are kept. Carry on with: harness resume {task_id}")
+    if task["options"].get("auto_resume"):  # using up fresh allowance is for the user to decide
+        store.set_resume_at(task_id, at)

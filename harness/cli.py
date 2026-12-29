@@ -4,6 +4,7 @@
     harness run "..." --mock            # no Antigravity needed; executor is faked
     harness run "..." --cwd DIR --verify "python -m pytest -q"   # must exit 0 for the task to pass
     harness resume <task_id>            # carry on with a paused task (usage limit, Ctrl+C, ...)
+    harness answer <task_id>            # answer the questions of a task started with --questions ask
     harness show <task_id>              # print the Propose/Probe/Compose tree
     harness list                        # recent tasks
     harness lessons [--all]             # the team's playbook (Level 2 learning)
@@ -20,10 +21,12 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 
-from .config import Settings
+from . import sources
+from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
-from .loop import CannotResume, Harness, claim, pause
+from .loop import CannotResume, Harness, claim, open_questions, pause, submit_answers
 from .orchestrator import make_orchestrator
 from .store import Store
 
@@ -37,12 +40,17 @@ async def _run(args, settings: Settings) -> int:
             args.goal = f.read().strip()
     store = Store(settings.db_path)
     executor = MockExecutor() if args.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
-    cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else None
+    cwd = clean_path(args.cwd) if args.cwd else None
+    if cwd and not os.path.isdir(cwd):
+        print(f"Working directory does not exist: {cwd}", file=sys.stderr)
+        return 1
     if args.verify and not cwd:
         print("--verify needs --cwd: the folder to run the command in", file=sys.stderr)
         return 1
     orch = make_orchestrator(settings)
-    task_id = store.create_task(args.goal, cwd, {k: v for k, v in (("verify", args.verify), ("mock", args.mock)) if v})
+    task_id = store.create_task(args.goal, cwd, {k: v for k, v in (
+        ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else ""),
+        ("auto_resume", args.auto_resume)) if v})
     print(f"Task {task_id} started")
     return await _finish(store, task_id, executor, lambda ex: Harness(settings, store, orch, ex).run_task(
         args.goal, cwd, task_id=task_id))
@@ -57,7 +65,10 @@ async def _resume(args, settings: Settings) -> int:
     else:
         executor = AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
     try:
-        claim(store, args.task_id, args.force)
+        if args.cmd == "answer":
+            submit_answers(store, args.task_id, _ask_user(open_questions(store, args.task_id) if task else []))
+        else:
+            claim(store, args.task_id, args.force)
     except CannotResume as e:
         print(e, file=sys.stderr)
         return 1
@@ -74,13 +85,40 @@ async def _finish(store: Store, task_id: str, executor, go) -> int:
         if store.task(task_id)["status"] == "running":  # the executor didn't even start
             pause(store, task_id, e)
         print(f"\nTask {task_id}: {store.task(task_id)['status'].upper()}\n\n{store.task(task_id)['result']}", file=sys.stderr)
+        at = store.task(task_id)["resume_at"]
+        if at:
+            print(f"If the dashboard (harness serve) is running then, it carries on by itself at "
+                  f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}.", file=sys.stderr)
         if isinstance(e, Exception):
             return 2
         raise
+    if store.task(task_id)["status"] == "waiting":
+        print(f"\nTask {task_id}: WAITING. Claude has questions before it starts:\n")
+        for q in open_questions(store, task_id):
+            print(f"  {q['question']}\n    " + " / ".join(o + (" (suggested)" if o == q["suggested"] else "") for o in q["options"]))
+        print(f"\nAnswer them on the dashboard, or with: harness answer {task_id}")
+        return 3
     print(f"\nTask {task_id}: {'PASSED' if res.passed else 'FAILED'}\n")
     print(res.result)
+    if cited := sources.tally(store.events(task_id)):
+        print("\nCited sources: " + ", ".join(f"{n} {k}" for k, n in cited.items() if n))
     print(f"\nSee the full trace with: harness show {task_id}")
     return 0 if res.passed else 1
+
+
+def _ask_user(questions: list[dict]) -> list[str]:
+    """Ask on the terminal. A number picks an option, Enter takes the suggested one, anything else is the answer."""
+    out = []
+    for q in questions:
+        print(f"\n{q['question']}")
+        for i, o in enumerate(q["options"], 1):
+            print(f"  {i}. {o}" + ("  (suggested)" if o == q["suggested"] else ""))
+        try:
+            got = input("Number, your own answer, or Enter for the suggested one: ").strip()
+        except EOFError:
+            got = ""
+        out.append(q["options"][int(got) - 1] if got.isdecimal() and 1 <= int(got) <= len(q["options"]) else got)
+    return out
 
 
 def _show(args, settings: Settings) -> int:
@@ -105,7 +143,10 @@ def _show(args, settings: Settings) -> int:
 
 
 def _list(args, settings: Settings) -> int:
-    for t in Store(settings.db_path).tasks():
+    tasks = Store(settings.db_path).tasks()
+    if not tasks:
+        print("No tasks yet. Start one on the dashboard (harness serve) or with: harness run \"...\"")
+    for t in tasks:
         print(f"{t['id']}  {t['status']:<9}  {t['goal'][:80]}")
     return 0
 
@@ -203,7 +244,7 @@ async def _doctor(args, settings: Settings) -> int:
         exe = shutil.which(settings.claude_command[0])
         line(bool(exe), "Claude Code CLI found", exe or "install Claude Code, then run `claude` once and log in with your Claude account")
         if exe:
-            v = subprocess.run([exe, "--version"], capture_output=True, text=True)
+            v = subprocess.run([exe, "--version"], capture_output=True, encoding="utf-8", errors="replace")
             line(v.returncode == 0, "Claude Code version", (v.stdout or v.stderr).strip())
             if os.environ.get("ANTHROPIC_API_KEY"):
                 line(None, "ANTHROPIC_API_KEY is set",
@@ -259,6 +300,13 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--mock", action="store_true", help="fake the executor (no Antigravity needed)")
     r.add_argument("--verify", help="command the harness runs in --cwd to check the work, e.g. \"python -m pytest -q\"; "
                    "it must exit 0 for the task to pass")
+    r.add_argument("--questions", choices=["ask", "assume", "off"], default="off",
+                   help="if the goal is unclear: 'ask' waits for your answers (harness answer), 'assume' goes with "
+                   "Claude's own suggestions; default: off")
+    r.add_argument("--auto-resume", action="store_true",
+                   help="after a Claude usage limit, carry on by itself if the dashboard (harness serve) is running")
+    an = sub.add_parser("answer", help="answer a waiting task's questions and start it")
+    an.add_argument("task_id")
     rs = sub.add_parser("resume", help="carry on with a paused task")
     rs.add_argument("task_id")
     rs.add_argument("--force", action="store_true",
@@ -323,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env()
     if args.cmd == "run":
         return asyncio.run(_run(args, settings))
-    if args.cmd == "resume":
+    if args.cmd in ("resume", "answer"):
         return asyncio.run(_resume(args, settings))
     if args.cmd == "serve":
         from .server import serve

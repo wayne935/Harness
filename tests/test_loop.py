@@ -5,7 +5,7 @@ from pathlib import Path
 from harness.config import Settings
 from harness.executor import AgyBridgeExecutor, MockExecutor
 from harness.loop import Harness
-from harness.orchestrator import Check, Composition, LessonOp, Proposal, Reflection, Replan
+from harness.orchestrator import Check, Composition, LessonOp, Proposal, Question, Reflection, Replan
 from harness.store import Store
 
 
@@ -20,14 +20,18 @@ class ScriptedOrchestrator:
         self.replans: list[Replan] = []  # scripted answers; default: carry on
         self.problems: list[str] = []
         self.reflect_inputs: list[tuple[str, str]] = []
+        self.questions: list[Question] = []  # asked with the first proposal, if asking is allowed
+        self.proposed: list[tuple[str, str, bool]] = []
 
-    async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons=""):
+    async def propose(self, goal, context, depth, max_depth, max_subtasks, lessons="", ask=False):
         self.seen_lessons.append(lessons)
+        self.proposed.append((goal, context, ask))
+        questions = self.questions if ask else []
         if depth == 0 and goal.startswith("SPLIT"):
             return Proposal(approach="two parts", kind="split", instructions="",
-                            success_criteria=["both parts"], subgoals=["part A", "part B"])
+                            success_criteria=["both parts"], subgoals=["part A", "part B"], questions=questions)
         return Proposal(approach="just do it", kind="atomic", instructions=f"do {goal}",
-                        success_criteria=["it is done"], subgoals=[])
+                        success_criteria=["it is done"], subgoals=[], questions=questions)
 
     async def check(self, goal, proposal, output, evidence=""):
         self.evidence.append(evidence)

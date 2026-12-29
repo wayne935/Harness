@@ -32,6 +32,8 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .sources import tally
+
 INSTRUCTIONS = """\
 Tools for a local agent harness on this computer. Claude (via the user's Claude
 Code subscription) orchestrates and Antigravity executes, using a
@@ -68,6 +70,8 @@ class HarnessAPI:
         self.autostart = autostart
         self.timeout = timeout
         self._started: subprocess.Popen | None = None
+        # never through a proxy: the dashboard is on this computer, and a system proxy can't reach it
+        self._open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
     # --- transport ---------------------------------------------------------
     def _request(self, method: str, path: str, body: dict | None = None, query: dict | None = None):
@@ -78,7 +82,7 @@ class HarnessAPI:
         # The dashboard only accepts JSON writes addressed to localhost; urllib sends Host for us.
         req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self._open(req, timeout=self.timeout) as r:
                 return json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
             try:
@@ -147,12 +151,16 @@ def _lesson(les: dict) -> dict:
 def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
     task, nodes, events = data["task"], data["nodes"], data["events"]
     elapsed = (task.get("finished_at") or time.time()) - task["created_at"]
+    asked = next((e["payload"]["questions"] for e in reversed(events) if e["phase"] == "propose"), []) \
+        if task["status"] == "waiting" else None
     learned = next((e["payload"] for e in reversed(events) if e["phase"] == "update"), None)
     return {
         "task_id": task["id"],
         "goal": task["goal"],
         "status": task["status"],
+        **({"questions": asked, "next": "Ask the user these questions, then call answer_questions."} if asked else {}),
         "result": _short(task.get("result") or "", 1500) or None,
+        **({"cited_sources": cited} if (cited := tally(events)) else {}),
         "minutes": round(elapsed / 60, 1),
         "steps": {
             "total": len(nodes),
@@ -162,7 +170,7 @@ def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
         },
         "executor_runs": sum(e["phase"] == "probe_result" for e in events),
         "recent_events": [f"{e['actor']}/{e['phase']}: {_short(e['payload'], 200)}" for e in events[-recent:]],
-        "learning": _short(learned, 600) if learned else ("pending" if task["status"] not in ("running", "paused") else None),
+        "learning": _short(learned, 600) if learned else ("pending" if task["status"] not in ("running", "paused", "waiting") else None),
         "dashboard": f"{url}/#task={task['id']}",
     }
 
@@ -178,14 +186,20 @@ def build_server(api: HarnessAPI) -> MCPServer:
         return {"dashboard": url, **cfg}
 
     @mcp.tool()
-    def start_task(goal: str, cwd: str | None = None, mock: bool = False) -> dict:
+    def start_task(goal: str, cwd: str | None = None, mock: bool = False, unattended: bool = False) -> dict:
         """Start a task in the background and return its id right away.
 
         goal: what to achieve, with success criteria if you know them.
         cwd: folder on this computer the executor works in (absolute path). Omit for research-only tasks.
         mock: fake the executor (only to test the plumbing; nothing real gets done).
+        unattended: false: if the goal leaves something important open, the task waits with up to 3 questions; get
+            them with task_status after about a minute. Set true only when the user said the task should run without
+            them (overnight, say): the team goes with its own suggestions, and after a Claude usage limit it carries
+            on by itself, which uses the fresh allowance.
         """
-        r = api.call("POST", "/api/tasks", {"goal": goal, "cwd": cwd, "mock": mock})
+        r = api.call("POST", "/api/tasks", {"goal": goal, "cwd": cwd, "mock": mock,
+                                              "questions": "assume" if unattended else "ask",
+                                              "auto_resume": unattended})
         return {
             "task_id": r["task_id"],
             "dashboard": f"{url}/#task={r['task_id']}",
@@ -196,6 +210,16 @@ def build_server(api: HarnessAPI) -> MCPServer:
     def task_status(task_id: str) -> dict:
         """Progress or result of a task: status, step counts, recent events, what the team learned."""
         return summarize_task(api.call("GET", f"/api/tasks/{urllib.parse.quote(task_id)}"), url)
+
+    @mcp.tool()
+    def answer_questions(task_id: str, answers: list[str] | None = None) -> dict:
+        """Answer a waiting task's questions (see task_status) so the work starts.
+
+        answers: the user's answers, one per question in order: an option or their own words. An empty string, or
+        leaving out `answers`, takes the suggested answer. Ask the user; don't decide for them.
+        """
+        r = api.call("POST", f"/api/tasks/{urllib.parse.quote(task_id)}/answer", {"answers": answers})
+        return {"task_id": r["task_id"], "dashboard": f"{url}/#task={r['task_id']}"}
 
     @mcp.tool()
     def resume_task(task_id: str) -> dict:

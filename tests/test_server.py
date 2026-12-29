@@ -29,7 +29,13 @@ def wait_done(client, task_id, timeout=5):
 
 
 def test_index_and_config(client):
-    assert "Propose" in client.get("/").text
+    page = client.get("/").text
+    for name, kind in (("style.css", "text/css"), ("app.js", "text/javascript"), ("zh.js", "text/javascript")):
+        assert f"/static/{name}" in page
+        r = client.get(f"/static/{name}")
+        assert r.status_code == 200 and r.headers["content-type"].startswith(kind)
+        assert r.headers["cache-control"] == "no-cache"
+    assert client.get("/static/index.html").status_code == 404
     cfg = client.get("/api/config").json()
     assert cfg["agy_configured"] is False
 

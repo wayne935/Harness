@@ -201,7 +201,9 @@ def _content_ok(spec: dict, text: str) -> bool:
 
 def _matches_glob(rel: str, globs: list[str]) -> bool:
     name = rel.rsplit("/", 1)[-1]
-    return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(name, g) for g in globs)
+    # "**/" also stands for no folder at all, so "**/*.py" covers a.py and "src/**/*.py" covers src/a.py
+    globs = [g.replace("\\", "/") for g in globs]
+    return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(name, g) for g in globs + [g.replace("**/", "") for g in globs])
 
 
 def run_check(check: dict, root: str | Path, changed_files: list[str]) -> Result:
@@ -218,7 +220,7 @@ def run_check(check: dict, root: str | Path, changed_files: list[str]) -> Result
                 continue
             for m in rx.finditer(text):
                 line_no = text.count("\n", 0, m.start()) + 1
-                line = text.splitlines()[line_no - 1] if text else ""
+                line = text.split("\n")[line_no - 1]
                 hits.append(f"{rel}:{line_no}: {line.strip()[:160]}")
                 if len(hits) >= MAX_HITS:
                     break
