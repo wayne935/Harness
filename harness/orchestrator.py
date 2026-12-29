@@ -35,7 +35,7 @@ class Proposal(BaseModel):
         "'split' if it should be broken into smaller sub-goals first."
     )
     instructions: str = Field(
-        description="For 'atomic': the complete, self-contained prompt for the executor. "
+        description="For 'atomic': the complete, self-contained prompt for the executor; the success criteria are added to it. "
         "For 'split': empty string."
     )
     success_criteria: list[str] = Field(description="Concrete checks that show the goal is done.")
@@ -196,7 +196,7 @@ class ClaudeOrchestrator:
         can_split = depth < max_depth
         prompt = (
             f"GOAL:\n{goal}\n\n"
-            + (f"CONTEXT (parent goal and earlier sibling results):\n{context}\n\n" if context else "")
+            + (f"CONTEXT (what is known so far):\n{context}\n\n" if context else "")
             + (f"LESSONS FROM PAST TASKS (apply the ones that fit; pass relevant ones on in executor instructions):\n{lessons}\n\n" if lessons else "")
             + f"Depth {depth} of max {max_depth}. "
             + (

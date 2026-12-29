@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
-from .evidence import _private, _text
+from .evidence import private, read_text
 
 MAX_PAGES = 12              # cited pages opened per step
 MAX_BYTES = 3_000_000       # read of one page
@@ -107,10 +107,10 @@ def collect(output: str, cwd: str | None, changed: list[str], before: dict[str, 
     """The links a step cites: in its report, and those it added to text files."""
     found = {}
     for rel in changed:
-        if not rel.lower().endswith(DOCS) or _private(rel):
+        if not rel.lower().endswith(DOCS) or private(rel):
             continue
         old = before.get(rel, "")
-        for url, claim in cited(_text(Path(cwd, rel)) or "").items():
+        for url, claim in cited(read_text(Path(cwd, rel)) or "").items():
             if url not in old:
                 found.setdefault(url, claim)
     for url, claim in cited(output).items():
