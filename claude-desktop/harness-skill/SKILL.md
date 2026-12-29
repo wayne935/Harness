@@ -18,6 +18,9 @@ every task. Use its tools instead of doing large jobs yourself in the chat.
   or commands prove it. Give `cwd` as an absolute Windows path to the project folder.
   Ask the user for the folder if you don't know it.
 
+- If the user wants only one of them to do it, set `who="claude"` or `who="antigravity"`. There is no
+  second opinion then, so say so when you report the result.
+
 ## Before planning
 
 Call `find_lessons` with a few words about the job. Mention lessons that apply and
@@ -55,5 +58,5 @@ follow them when you plan or write the goal.
 
 - "dashboard isn't running" or a timeout: ask the user to run `harness serve` in the
   Harness folder, or `harness doctor` to find what's missing.
-- "AGY_BRIDGE_COMMAND is not set": Antigravity isn't configured; `mock=true` only tests
-  the plumbing and does no real work.
+- "AGY_BRIDGE_COMMAND is not set": Antigravity isn't configured; use
+  `who="claude"` if the user agrees. `mock=true` only tests the plumbing and does no real work.

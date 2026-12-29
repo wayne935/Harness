@@ -165,20 +165,12 @@ harness serve
 
 Then go to http://127.0.0.1:8765 in your browser. Leave that window open (Ctrl+C stops it).
 
-**First, without Antigravity.** Tick **Mock executor**, type "Outline a plan for a CLI that counts words in a file" and press Enter. Only Claude works; nothing on your computer changes.
-
-**Then for real**, in a folder it may change. Make one in a second PowerShell window:
-
-```powershell
-mkdir $HOME\scratch\demo -Force
-```
-
-Back in the browser, choose that folder with **Folder**, type "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" and press Enter. You can watch who has the work, answer Claude if it asks something, and stop at any time.
+Click **Folder → Choose another folder…**, make a new one to try things in, type "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" and press Enter. You can watch who has the work, answer Claude if it asks something, and stop at any time.
 
 The same from the command line (`cd $HOME\Harness`, then `.\.venv\Scripts\Activate.ps1`):
 
 ```powershell
-harness run "Outline a plan for a CLI that counts words in a file" --mock
+mkdir $HOME\scratch\demo -Force
 harness run "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" --cwd $HOME\scratch\demo
 ```
 
@@ -194,7 +186,7 @@ You can watch all of these live on the dashboard, and start tasks and practice r
 
 ### Usage limits
 
-With a subscription, every Claude step (Propose, each check, Compose, Reflect, research grading) is a Claude Code call that counts toward your plan's usage limits, and Antigravity runs count toward yours there. A full practice round makes dozens of Claude calls. To use less, set `effort = "medium"` or `"low"`, or `model = "claude-sonnet-5-5"` in `harness.toml`, and run a few tasks with `--only`.
+With a subscription, every Claude step (Propose, each check, Compose, Reflect, research grading) is a Claude Code call that counts toward your plan's usage limits, and Antigravity runs count toward yours there. A full practice round makes dozens of Claude calls. To use less, pick a lower effort or Sonnet in the dashboard's **Settings**, give small clear tasks to Antigravity alone (no Claude calls), and run a few practice tasks with `--only`.
 
 ### Troubleshooting
 
@@ -292,9 +284,6 @@ Set `backend = "api"` in `harness.toml` (or `$env:HARNESS_BACKEND = "api"`) and 
 Once set up (on Windows, in PowerShell with the venv active):
 
 ```bash
-# Try it without Antigravity: the executor is faked, Claude is real
-harness run "Outline a plan for a CLI that counts words in a file" --mock
-
 # Real run: Antigravity works inside --cwd
 harness run "Create word_count.py that counts words in a file, with a pytest test, and make the test pass" --cwd ~/scratch/demo
 
@@ -370,20 +359,38 @@ A bigger test for the team, with hidden acceptance tests and a control group, is
 
 `harness serve` opens a local page, laid out like a chat app: your tasks on the left, the one you picked in the middle, its overview on the right.
 
-- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command, "Don't wait for me" and mock executor are buttons under the text.
+- **New task:** describe the result you want and press Enter (Shift+Enter for a new line). Folder, verify command, who does it and "Don't wait for me" are buttons under the text.
+- **Settings:** which model Claude and Antigravity use, how hard Claude thinks, learning, source checking, undo, light or dark, and language. See [below](#settings-on-the-dashboard).
 - **A task** reads top to bottom: your request, Claude's plan, one box per step, the result, and what the team learned. The dot on each line says who did it (orange Claude, blue Antigravity, hollow the harness); click a line for the full prompt, output, diff or feedback. Finished steps fold away, and failed ones stay open. While it runs, the last line says who has the work now and for how long.
 - **The overview** lists the plan, including steps that haven't started, the files changed, and the folder, verify command and id. Click a step to jump to it.
 - **Lessons:** the playbook, with how often each lesson was used, how many of those tasks succeeded, how often reflections confirmed it, and its history linked back to tasks. Retire or restore lessons and automatic checks by hand.
 
 **Stop** next to a running task ends it at once, including the Claude and Antigravity processes it started. The task is then paused, and **Resume** carries on from the last finished step. A practice round has its own Stop on the Scorecard page. A task started with `harness run` is stopped with Ctrl+C in its own window.
 
-The page is in Traditional Chinese when your browser is set to Chinese, and in English otherwise; switch at the bottom of the sidebar. Ctrl+B hides the sidebar. Light or dark follows your system.
+The page is in Traditional Chinese when your browser is set to Chinese, and in English otherwise; switch at the bottom of the sidebar. Ctrl+B hides the sidebar. Light or dark follows your system unless you choose one in Settings.
 
 ![Lessons](docs/lessons.png)
 
 It refreshes every second while a task is running, including tasks started with `harness run` in a terminal, since both use the same `harness.db`. Run them from the same folder, or set `HARNESS_DB`.
 
-The server only listens on `127.0.0.1`. Because starting a task gives an agent shell access, the start endpoint also refuses requests from other websites and non-local hostnames.
+The server only listens on `127.0.0.1`. Because starting a task gives an agent shell access, starting tasks, changing settings and listing folders also refuse requests from other websites or non-local hostnames.
+
+### Who does the task
+
+| Choice | What happens |
+|---|---|
+| **Both together** | The normal way: Claude plans and checks, Antigravity does the work. |
+| **Claude alone** | Claude Code does the task itself in the folder, with your own skills, plugins and `CLAUDE.md`. |
+| **Antigravity alone** | Your words go straight to Antigravity. No Claude calls at all. |
+| **Test run** | Only tests that the harness runs. Claude plans and checks, but nobody does the work, so there is no real result. |
+
+With one of them alone there is no plan, no second opinion, and no lesson afterwards. Lessons you already have are passed on, automatic checks and your verify command still run (a failure goes back to be fixed), and the task can be undone. Without a verify command, "succeeded" only means that it finished.
+
+Claude alone runs in Claude Code's auto mode, which reviews each action and blocks risky ones because nobody is there to approve them. It may take as long as `agy_timeout` per run. The choice applies to one task; on the command line it is `--who claude` or `--who antigravity`.
+
+### Settings on the dashboard
+
+Changes are saved in `harness.toml` (your comments and other lines stay) and count from the next task, also for `harness run`. If you edit the file by hand, restart `harness serve`. "Latest version" follows Claude Code, so you don't have to change it when a new model comes out. Antigravity's list comes from `agy models`; set `AGY_PATH` if `agy` isn't on your PATH. A setting given by an environment variable can't be changed on the page. The commands that start Claude Code and agy-bridge can only be set in the file, on purpose.
 
 ## Practice rounds and the scorecard
 
@@ -450,7 +457,8 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/practice.py` | Practice suites, objective grading, rounds, scorecard |
 | `harness/practice_suite/` | Built-in practice tasks |
 | `harness/orchestrator.py` | Claude calls for each phase, returning validated Pydantic objects, through Claude Code (subscription) or the API |
-| `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge) and `MockExecutor` |
+| `harness/executor.py` | `AgyBridgeExecutor` (MCP stdio client for agy-bridge), `ClaudeCodeExecutor` (Claude alone) and `MockExecutor` (test runs) |
+| `harness/preferences.py`, `harness/folders.py` | The dashboard's settings page and folder chooser |
 | `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
 | `harness/briefing.py` | What each side is told before it works: the folder and its rules, earlier results, the success criteria |

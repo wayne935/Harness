@@ -14,6 +14,10 @@ MARGIN = timedelta(minutes=2)       # start a little after the reset
 JUST_PAST = timedelta(minutes=30)   # a reset this recent is the one meant, not tomorrow's
 AGAIN = timedelta(minutes=10)       # still refused right after the reset: wait this long
 
+# Claude errors where trying again in a few seconds can't help
+NO_RETRY = re.compile(r"usage limit|limit reached|hit your .*limit|not logged in|invalid api key|authentication|oauth|/login|declined",
+                      re.IGNORECASE)
+
 _LIMIT = re.compile(r"limit", re.IGNORECASE)
 _RESETS = re.compile(
     r"\bresets?(?:\s+at)?\s+"

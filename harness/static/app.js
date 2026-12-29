@@ -1,6 +1,6 @@
 "use strict";
 // The dashboard: plain JS, no build step. The address decides what is shown:
-//   #new   #task=<id>   #lessons   #scorecard
+//   #new   #task=<id>   #lessons   #scorecard   #settings
 // The page polls the API and only touches the parts that changed, so opened details,
 // selected text and the scroll position survive an update.
 
@@ -157,11 +157,20 @@ function diffBlock(text) {
 const WHO = { orchestrator: "claude", executor: "agy", harness: "harness" };
 const WHO_NAME = { claude: "Claude", agy: "Antigravity", harness: "Harness" };
 
+/** Who does the hands-on work in the open task: Antigravity, Claude on its own, or nobody in a test run. */
+function worker() {
+  const o = cur?.task?.options || {};
+  if (o.mock) return { id: "agy", who: T("the stand-in") };
+  return o.who === "claude" ? { id: "claude", who: "Claude" } : { id: "agy", who: "Antigravity" };
+}
+/** Did one of them do the whole task, with nobody planning or checking? */
+const alone = (o) => !o.mock && (o.who === "claude" || o.who === "antigravity");
+
 function checkSpec(c) { return c ? `\n  check: ${c.kind} ${c.kind === "forbid" ? `/${c.pattern}/ in ${c.glob.join(", ")}` : c.path} (${c.message})` : ""; }
 
 /** One event as {label, text, detail, bad}; null for events shown some other way. */
 function describe(e) {
-  const p = e.payload;
+  const p = e.payload, { who } = worker();
   switch (e.phase) {
     case "task_start": case "task_end": return null;
     case "restore_point": return p.ok ? null : { label: T("No restore point"), text: T("The folder couldn't be saved before the work began, so this task can't be undone.") + "\n" + p.why };
@@ -169,14 +178,14 @@ function describe(e) {
     case "answers": return { label: p.assumed ? T("Went with the suggested answers") : T("You answered"),
       snip: comma(p.answers.map((a) => a.answer)), text: p.answers.map((a) => `${a.question}\n${a.answer}`).join("\n\n") };
     case "resume": return { label: T("Resumed") };
-    case "propose": return {
+    case "propose": return e.actor === "harness" && !p.approach ? null : {
       label: p.kind === "split" ? N(p.subgoals.length, "Planned {n} step", "Planned {n} steps") : T("Planned the work"), text: p.approach,
-      detail: (p.kind === "split" ? T("Steps:") + "\n" + numbered(p.subgoals) : T("Instructions for Antigravity:") + "\n" + p.instructions)
+      detail: (p.kind === "split" ? T("Steps:") + "\n" + numbered(p.subgoals) : T("Instructions for {who}:", { who }) + "\n" + p.instructions)
         + "\n\n" + T("Done when:") + "\n" + bullets(p.success_criteria) };
     case "probe_send": return p.follow_up
-      ? { label: T("Sent back to Antigravity"), text: p.follow_up }
-      : { label: p.attempt > 1 ? T("Sent to Antigravity again") : T("Sent to Antigravity"), detail: p.prompt, snip: p.prompt };
-    case "probe_result": return { label: p.is_error ? T("Antigravity hit an error") : T("Antigravity replied"), detail: p.output, snip: p.output, bad: p.is_error };
+      ? { label: T("Sent back to {who}", { who }), text: p.follow_up }
+      : { label: p.attempt > 1 ? T("Sent to {who} again", { who }) : T("Sent to {who}", { who }), detail: p.prompt, snip: p.prompt };
+    case "probe_result": return { label: p.is_error ? T("{who} hit an error", { who }) : T("{who} replied", { who }), detail: p.output, snip: p.output, bad: p.is_error };
     case "evidence": {
       const all = [...p.added, ...p.modified, ...p.deleted];
       return { label: all.length ? N(all.length, "{n} file changed", "{n} files changed") : T("No files changed"), snip: all.join(", "), diff: all.length ? p.text : null };
@@ -191,7 +200,7 @@ function describe(e) {
     case "verify": return { label: p.passed ? T("Verify command passed") : p.exit == null ? T("Verify command timed out") : T("Verify command failed"),
       bad: !p.passed, snip: p.command, detail: `$ ${p.command}\n${p.output}${p.exit == null ? "" : `\n[exit ${p.exit}]`}` };
     case "sources": return { label: T("Checked the cited sources"), snip: tally(p.claims), claims: p.claims, bad: p.claims.some((c) => c.verdict === "unsupported") };
-    case "check": return p.passed ? { label: T("Accepted"), text: p.summary }
+    case "check": return e.actor === "harness" ? null : p.passed ? { label: T("Accepted"), text: p.summary }
       : { label: T("Not there yet"), bad: true, text: p.feedback || p.summary, detail: p.feedback && p.summary ? T("So far:") + "\n" + p.summary : null };
     case "compose": return { label: p.passed ? T("Put the results together") : T("Put the results together, with gaps"), bad: !p.passed,
       text: p.passed ? p.result : p.gaps || p.result, detail: p.passed || !p.gaps ? null : p.result };
@@ -246,7 +255,7 @@ function eventRow(e, said) {
   const d = describe(e);
   if (!d) return null;
   if (e.phase === "propose" && said === true) d.text = "";  // its text is already shown as prose above
-  const who = WHO[e.actor] || "harness";
+  const who = e.actor === "executor" ? worker().id : WHO[e.actor] || "harness";
   const dot = el("span", "dot " + who);
   dot.title = T(WHO_NAME[who]);
   const t = el("time", "", clock(e.ts));
@@ -282,7 +291,7 @@ function remember(details, key, byDefault, fill) {
 }
 
 // ---- state and polling ---------------------------------------------------------------
-let config = null, tasks = [], page = "home", cur = null, timer = null, scoreRunning = false, polling = 0;
+let config = null, who = null, tasks = [], page = "home", cur = null, timer = null, scoreRunning = false, polling = 0;
 const drawn = {};  // last data each area was drawn from
 function changed(area, data) {
   const s = JSON.stringify(data);
@@ -293,7 +302,7 @@ function changed(area, data) {
 
 function route() {
   const m = location.hash.match(/^#task=(\w+)/);
-  const next = m ? "task" : location.hash === "#lessons" ? "lessons" : location.hash === "#scorecard" ? "score" : "home";
+  const next = m ? "task" : location.hash === "#settings" ? "settings" : location.hash === "#lessons" ? "lessons" : location.hash === "#scorecard" ? "score" : "home";
   if (m && cur?.id !== m[1]) {
     cur = { id: m[1], task: null, nodes: [], events: [], lastId: 0, blocks: new Map(), fresh: true };
     $("#task").replaceChildren();
@@ -303,7 +312,7 @@ function route() {
   }
   const moved = next !== page || !!m;
   page = next;
-  for (const s of ["home", "task", "lessons", "score"]) $("#" + s).hidden = s !== page;
+  for (const s of ["home", "task", "lessons", "score", "settings"]) $("#" + s).hidden = s !== page;
   for (const a of document.querySelectorAll(".nav")) mark(a, a.dataset.page === page);
   if (moved) $("#scroller").scrollTop = 0;
   if (narrow()) sidebar(false);
@@ -318,7 +327,7 @@ function heading() {
   const t = page === "task" ? cur?.task : null;
   $("#title").textContent = t ? titleOf(t.goal) : "";
   const state = t && t.status !== "succeeded" ? T(STATUS_WORD[t.status]) + ": " : "";
-  document.title = t ? state + titleOf(t.goal) : { lessons: T("Lessons"), score: T("Scorecard") }[page] || "Harness";
+  document.title = t ? state + titleOf(t.goal) : { lessons: T("Lessons"), score: T("Scorecard"), settings: T("Settings") }[page] || "Harness";
 }
 
 async function refresh() {
@@ -353,6 +362,10 @@ async function refresh() {
       if (stale()) return;
       scoreRunning = card.running;
       if (changed("score", card)) drawScorecard(card);
+    } else if (page === "settings") {
+      const saved = await api("/api/settings");
+      if (stale()) return;
+      if (changed("settings", saved)) drawSettings(saved);
     }
     $("#offline").hidden = true;
   } catch (e) {
@@ -371,11 +384,13 @@ async function loadConfig() {
 }
 function drawConfig() {
   const line = (who, name, val) => el("div", "", el("span", "who", el("span", "dot " + who), name), el("span", "val", val));
-  $("#cfg").replaceChildren(line("claude", "Claude", T("{model}, {effort} effort", { model: config.model.replace(/^claude-/, ""), effort: config.effort })),
+  $("#cfg").replaceChildren(line("claude", "Claude", T("{model}, {effort} effort", { model: modelName(config.model), effort: T(EFFORT[config.effort] || config.effort) })),
     line("agy", "Antigravity", config.agy_configured ? T("set up") : T("not connected")));
   $("#cfg").title = T("Log: {path}", { path: config.db_path }) + (config.learn ? "" : "\n" + T("Learning is off"));
-  $("#model").textContent = config.model.replace(/^claude-/, "");
-  if (!config.agy_configured) { $("#mock").checked = $("#mock").disabled = true; $("#agy-note").hidden = false; }
+  $("#model").textContent = modelName(config.model);
+  $("#agy-note").hidden = config.agy_configured;
+  if (who === null || !whoOptions()[who].ok) who = usual();
+  drawWho();
 }
 
 // ---- sidebar ------------------------------------------------------------------------
@@ -402,7 +417,6 @@ function drawTasks() {
     box.append(a);
   }
   box.scrollTop = top;
-  $("#folders").replaceChildren(...[...new Set(tasks.filter((t) => t.cwd && !/^\[practice:/.test(t.goal)).map((t) => t.cwd))].map((c) => { const o = el("option"); o.value = c; return o; }));
 }
 const narrow = () => matchMedia("(max-width: 760px)").matches;
 function sidebar(open) { $("#app").classList.toggle("side-off", !open); if (!narrow()) store.set("sidebar", open ? "1" : "0"); }
@@ -430,22 +444,23 @@ addEventListener("keydown", (e) => {
 /** Is Claude still writing down what the team learned? (That happens after the task has ended.) */
 function learning() {
   const last = cur?.events[cur.events.length - 1];
-  return !!last && !!config?.learn && ["task_end", "auto_retire", "reflect"].includes(last.phase) && now() - last.ts < 900;
+  return !!last && !!config?.learn && !alone(cur.task.options) && ["task_end", "auto_retire", "reflect"].includes(last.phase) && now() - last.ts < 900;
 }
 
 /** Who has the work right now, and what they are doing. */
 function activity(last) {
-  const p = last.payload;
+  const p = last.payload, { id, who } = worker(), solo = alone(cur.task.options);
   switch (last.phase) {
-    case "probe_send": return ["agy", p.follow_up ? T("Antigravity is fixing it") : T("Antigravity is working")];
-    case "propose": return p.kind === "split" ? ["claude", T("Claude is planning the first step")] : ["agy", T("Handing over to Antigravity")];
-    case "probe_result": return p.is_error ? ["agy", T("Trying Antigravity again")] : ["claude", T("Claude is checking the work")];
-    case "evidence": case "gate": case "verify": case "sources": return ["claude", p.passed === false && p.feedback ? T("Sending the problem back") : T("Claude is checking the work")];
-    case "check": return p.passed ? ["claude", T("Claude is moving to the next part")] : ["agy", T("Sending the feedback back")];
+    case "probe_send": return [id, p.follow_up ? T("{who} is fixing it", { who }) : T("{who} is working", { who })];
+    case "propose": return p.kind === "split" ? ["claude", T("Claude is planning the first step")] : [id, T("Handing over to {who}", { who })];
+    case "probe_result": return p.is_error ? [id, T("Trying {who} again", { who })] : solo ? [id, T("Checking the result")] : ["claude", T("Claude is checking the work")];
+    case "evidence": case "gate": case "verify": case "sources":
+      return [solo ? id : "claude", p.passed === false && p.feedback ? T("Sending the problem back") : solo ? T("Checking the result") : T("Claude is checking the work")];
+    case "check": return solo ? [id, T("Finishing up")] : p.passed ? ["claude", T("Claude is moving to the next part")] : [id, T("Sending the feedback back")];
     case "retry": return ["claude", T("Claude didn't answer, trying again shortly")];
     case "compose": return ["claude", T("Finishing up")];
-    case "repair": return ["agy", T("Repairing what the final checks found")];
-    default: return ["claude", T("Claude is planning")];
+    case "repair": return [id, T("Repairing what the final checks found")];
+    default: return solo ? [id, T("Handing over to {who}", { who })] : ["claude", T("Claude is planning")];
   }
 }
 
@@ -463,7 +478,7 @@ function blocksOf({ task, nodes, events }) {
     const n = byId.get(e.node_id);
     if (e.phase === "resume" && events[events.indexOf(e) - 1]?.phase === "answers") continue;  // answering is what started it
     if (!n || (n === root && n.kind === "split") || (n === root && ["recall", "propose", "answers"].includes(e.phase))) {
-      if (n === root && e.phase === "propose") blocks.push({ key: "p" + e.id, type: "say", text: e.payload.approach });
+      if (n === root && e.phase === "propose" && e.payload.approach) blocks.push({ key: "p" + e.id, type: "say", text: e.payload.approach });
       if (describe(e) && !(task.status === "paused" && e === pause)) loose(e);  // the pause gets its own box
       continue;
     }
@@ -478,7 +493,8 @@ function blocksOf({ task, nodes, events }) {
   // each step's last look at its sources is what the result rests on
   const claims = [...new Map(events.filter((e) => e.phase === "sources").map((e) => [e.node_id, e.payload.claims])).values()].flat();
   if (task.status === "succeeded" || task.status === "failed")
-    blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at, claims });
+    blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at, claims,
+      unchecked: !!events.findLast((e) => e.phase === "check")?.payload.unchecked });
   if (end >= 0) {
     const after = events.slice(end + 1).filter(describe);
     if (after.length) blocks.push({ key: "learned", type: "rows", events: after });
@@ -614,10 +630,11 @@ const DRAW = {
       remember(box, "sources", false, () => box.append(claimList(b.claims)));
       out.push(box);
     }
+    if (b.ok && b.unchecked) out.push(el("p", "unchecked", T("{who} did this alone, so nobody else checked it. For a second look, add a verify command or give the task to both.", worker())));
     const after = el("div", "after", copy);
     if (b.cwd) {
       const again = el("button", "link", icon("folder"), T("New task in this folder"));
-      again.onclick = () => { $("#cwd").value = b.cwd; $("#verify").value = cur.task.options.verify || ""; fields(); location.hash = T("new"); };
+      again.onclick = () => { $("#verify").value = cur.task.options.verify || ""; useFolder(b.cwd); location.hash = "new"; };
       after.append(again);
     }
     after.append(el("span", "", T("Took {time}", { time: dur(b.took) })));
@@ -700,7 +717,7 @@ function drawPanel({ task, nodes, events }) {
       panel.append(w);
     }
   };
-  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : task.status === "paused" ? T("No plan yet.") : T("Claude is still planning.")));
+  if (!root || (!root.kind && open)) panel.append(el("p", "quiet", task.status === "waiting" ? T("Work starts after you answer.") : task.status === "paused" ? T("No plan yet.") : alone(task.options) ? T("Doing it in one step") : T("Claude is still planning.")));
   else if (root.kind === "split") draw(root);
   else {
     const b = el("button", "todo-item", statusIcon(root.status === "running" && task.status !== "running" ? "paused" : root.status), el("span", "", T("Doing it in one step")));
@@ -724,7 +741,10 @@ function drawPanel({ task, nodes, events }) {
   add(T("Time"), task.finished_at ? dur(task.finished_at - task.created_at) : ticking(task.created_at));
   if (task.cwd) add(T("Folder"), task.cwd);
   if (task.options.verify) add(T("Verify"), el("code", "", task.options.verify));
-  if (task.options.mock) add(T("Executor"), T("Mock"));
+  const by = whoOf(task.options), models = task.options.models || {};
+  add(T("Done by"), whoOptions()[by].name);
+  if (models.claude && by !== "antigravity") add(T("Claude model"), modelName(models.claude));
+  if (models.antigravity && (by === "team" || by === "antigravity")) add(T("Antigravity model"), models.antigravity);
   add(T("Task id"), el("code", "", task.id));
   panel.append(dl);
   panel.scrollTop = top;
@@ -819,6 +839,7 @@ function drawScorecard(card) {
   btn.disabled = card.running;
   const mock = el("input"); mock.type = "checkbox";
   mock.disabled = !config.agy_configured;
+  mock.title = whoOptions().mock.text;
   mock.checked = roundMock ?? !config.agy_configured;
   mock.onchange = () => { roundMock = mock.checked; };
   btn.onclick = async () => {
@@ -830,7 +851,7 @@ function drawScorecard(card) {
     const r = card.rounds.findLast((x) => x.status === "running");
     bar.append(pair("claude"), el("span", "hint", T("{done} of {n} tasks graded", { done: r.n, n: card.suite.length })),
       stopButton("/api/practice/stop", T("Stop this round. Tasks already graded are kept."), err));
-  } else bar.append(el("label", "pill toggle", mock, T("Mock executor")), el("span", "hint", N(card.suite.length, "{n} task per round", "{n} tasks per round")));
+  } else bar.append(el("label", "pill toggle", mock, T("Test run")), el("span", "hint", N(card.suite.length, "{n} task per round", "{n} tasks per round")));
   box.append(bar, err);
 
   const rounds = card.rounds.filter((r) => r.n);
@@ -889,43 +910,254 @@ goal.onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (goal.value.trim()) $("#newtask").requestSubmit(); }
 };
 const base = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+let folder = "";
 function fields() {
-  for (const [id, name] of [["cwd", "Folder"], ["verify", "Verify"]]) {
-    const v = $("#" + id).value.trim(), b = $("#b-" + id);
-    b.classList.toggle("set", !!v);
-    b.querySelector("span").textContent = v ? (id === "cwd" ? base(v) : v) : T(name);
+  const v = $("#verify").value.trim();
+  for (const [id, text, on] of [["cwd", folder ? base(folder) : T("Folder"), folder], ["verify", v || T("Verify"), v]]) {
+    $("#b-" + id).classList.toggle("set", !!on);
+    $("#b-" + id).querySelector("span").textContent = text;
   }
+  $("#b-cwd").title = folder || T("The folder the team works in");
 }
-function openField(id, open) {
-  $("#f-" + id).hidden = !open;
-  $("#b-" + id).setAttribute("aria-expanded", open);
-  if (open) $("#" + id).focus();
+function useFolder(path) { folder = path; $("#formerr").textContent = ""; fields(); }
+function openVerify(open) {
+  $("#f-verify").hidden = !open;
+  $("#b-verify").setAttribute("aria-expanded", open);
+  if (open) $("#verify").focus();
 }
-for (const id of ["cwd", "verify"]) {
-  $("#b-" + id).onclick = () => openField(id, $("#f-" + id).hidden);
-  $("#" + id).oninput = fields;
-  $("#" + id).onkeydown = (e) => { if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") { e.preventDefault(); openField(id, false); goal.focus(); } };
+$("#b-verify").onclick = () => openVerify($("#f-verify").hidden);
+$("#verify").oninput = fields;
+$("#verify").onkeydown = (e) => { if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") { e.preventDefault(); openVerify(false); goal.focus(); } };
+
+/** A menu under `button`. `items`: {name, text, path, on, ok, pick}, a string for a heading, or null for a line. */
+let closeMenu = () => {};
+function openMenu(button, items) {
+  const wasOpen = button.getAttribute("aria-expanded") === "true";
+  closeMenu();
+  if (wasOpen) return;
+  const menu = el("div", "menu"), ac = new AbortController(), on = { signal: ac.signal };
+  menu.setAttribute("role", "menu");
+  for (const x of items) {
+    if (!x) { menu.append(el("hr")); continue; }
+    if (typeof x === "string") { menu.append(el("h3", "", x)); continue; }
+    const b = el("button", "", el("b", "", x.name), x.on ? icon("check") : null, x.text ? el("small", x.path ? "path" : "", x.text) : null);
+    b.type = "button";
+    b.setAttribute("role", x.on === undefined ? "menuitem" : "menuitemradio");
+    if (x.on !== undefined) b.setAttribute("aria-checked", !!x.on);
+    if (x.path) b.title = x.text;
+    b.disabled = x.ok === false;
+    b.onclick = () => { closeMenu(); button.focus(); x.pick(); };
+    menu.append(b);
+  }
+  closeMenu = () => { menu.remove(); ac.abort(); button.setAttribute("aria-expanded", "false"); closeMenu = () => {}; };
+  document.body.append(menu);
+  button.setAttribute("aria-expanded", "true");
+  const at = button.getBoundingClientRect(), below = innerHeight - at.bottom - 18, h = menu.offsetHeight;
+  menu.style.left = Math.max(12, Math.min(at.left, innerWidth - menu.offsetWidth - 12)) + "px";
+  if (h > below && at.top > below) { menu.style.maxHeight = at.top - 18 + "px"; menu.style.bottom = innerHeight - at.top + 6 + "px"; }
+  else { menu.style.maxHeight = below + "px"; menu.style.top = at.bottom + 6 + "px"; }
+  const all = [...menu.querySelectorAll("button:enabled")];
+  (all.find((b) => b.getAttribute("aria-checked") === "true") || all[0])?.focus({ preventScroll: true });
+  menu.addEventListener("keydown", (e) => {
+    const i = all.indexOf(document.activeElement), to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); all.at(to % all.length).focus(); }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); button.focus(); }
+    if (e.key === "Tab") closeMenu();
+  });
+  addEventListener("pointerdown", (e) => { if (!menu.contains(e.target) && !button.contains(e.target)) closeMenu(); }, on);
+  addEventListener("resize", () => closeMenu(), on);
+  addEventListener("hashchange", () => closeMenu(), on);
 }
-$("#unattended").onchange = () => { $("#away-note").hidden = !$("#unattended").checked; };
+
+// Who does the task. Chosen anew for each one, starting from the usual choice.
+function whoOptions() {
+  const agy = config?.agy_configured, cli = config?.backend !== "api", off = " " + T("Antigravity isn't connected.");
+  return {
+    team: { name: T("Both together"), ok: agy, text: T("Claude plans and checks, Antigravity does the work.") + (agy ? "" : off) },
+    claude: { name: T("Claude alone"), ok: cli, text: cli ? T("Claude does the work itself, with your Claude Code skills and plugins. Antigravity isn't used.") : T("Needs Claude Code. The harness is set to use the Claude API.") },
+    antigravity: { name: T("Antigravity alone"), ok: agy, text: T("Goes straight to Antigravity. Uses none of your Claude allowance.") + (agy ? "" : off) },
+    mock: { name: T("Test run"), ok: true, text: T("Only tests that the harness runs. Claude plans and checks, but nobody does the work, so no file changes and there is no real result.") },
+  };
+}
+const whoOf = (o) => (o.mock ? "mock" : o.who || "team");
+const usual = () => Object.entries(whoOptions()).find(([, o]) => o.ok)[0];
+function drawWho() {
+  const b = $("#b-who"), away = $("#unattended").checked;
+  b.querySelector("span").textContent = who ? whoOptions()[who].name : "";
+  b.classList.toggle("set", !!who && who !== "team");
+  $("#away").hidden = who === "antigravity";  // it never asks, and there is no Claude limit to wait for
+  $("#away-note").hidden = !away || who === "antigravity";
+  $("#away-note").textContent = who === "claude"
+    ? T("After a Claude usage limit this task carries on by itself and uses your new allowance, as long as this dashboard is running.")
+    : T("Runs without you: Claude decides unclear points itself. After a usage limit it carries on by itself and uses your new allowance, as long as this dashboard is running.");
+}
+$("#b-who").onclick = () => {
+  const items = Object.entries(whoOptions()).map(([id, o]) => ({ ...o, on: id === who, pick: () => { who = id; drawWho(); } }));
+  openMenu($("#b-who"), [...items.slice(0, 3), null, items[3]]);
+};
+$("#unattended").onchange = drawWho;
+
+// The folder: recent ones in a menu, any other one in the chooser.
+$("#b-cwd").onclick = () => {
+  const recent = [...new Set(tasks.filter((t) => t.cwd && !/^\[practice:/.test(t.goal)).map((t) => t.cwd))].slice(0, 6);
+  if (folder && !recent.includes(folder)) recent.unshift(folder);
+  openMenu($("#b-cwd"), [
+    ...(recent.length ? [T("Recent folders"), ...recent.map((p) => ({ name: base(p), text: p, path: true, on: p === folder, pick: () => useFolder(p) })), null] : []),
+    { name: T("Choose another folder…"), pick: () => choose(folder) },
+    ...(folder ? [{ name: T("No folder"), text: T("For questions and research that need no files."), pick: () => useFolder("") }] : []),
+  ]);
+};
+/** A folder chooser. The browser's own can't tell a page the full path, so the harness lists the folders. */
+async function choose(start) {
+  const box = $("#picker"), form = el("form"), err = el("p", "err"), dirs = el("div", "dirs"), places = el("div", "places"), acts = el("div", "acts");
+  const path = el("input"), use = el("button", "btn", T("Use this folder"));
+  let here = null;
+  path.spellcheck = false; path.autocomplete = "off"; path.setAttribute("aria-label", T("Folder path"));
+  use.disabled = true;
+  const plain = (cls, text, go, ...kids) => { const b = el("button", cls, ...kids, el("span", "", text)); b.type = "button"; b.onclick = go; return b; };
+  const buttons = () => acts.replaceChildren(plain("link", T("New folder"), name, icon("plus")), plain("link", T("Cancel"), () => box.close()), use);
+  async function go(to, quiet) {
+    let d;
+    try { d = await api("/api/folders?path=" + encodeURIComponent(to)); }
+    catch (e) { if (quiet && to) return go(""); err.textContent = problem(e); return; }
+    here = d; path.value = d.path; err.textContent = ""; use.disabled = false;
+    use.textContent = T("Use {name}", { name: base(d.path) });
+    places.replaceChildren(plain("link", T("Home"), () => go(d.home)), ...(d.drives.length > 1 ? d.drives.map((x) => plain("link", x, () => go(x))) : []));
+    dirs.replaceChildren(...(d.parent ? [plain("", T("Up one level"), () => go(d.parent), icon("up"))] : []),
+      ...d.folders.map((f) => plain("", f.name, () => go(f.path), icon("folder"))),
+      ...(d.folders.length ? [] : [el("p", "", T("No folders in here. You can use this one."))]),
+      ...(d.more ? [el("p", "", T("and {n} more", { n: d.more }))] : []));
+    dirs.scrollTop = 0;
+    buttons();
+  }
+  function name() {
+    if (!here) return;
+    const input = el("input"), make = async () => {
+      try { await go((await api("/api/folders", { parent: here.path, name: input.value })).path); use.focus(); } catch (e) { err.textContent = problem(e); }
+    };
+    input.placeholder = T("Name of the new folder"); input.setAttribute("aria-label", input.placeholder);
+    input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); make(); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); buttons(); }
+    };
+    acts.replaceChildren(input, plain("link", T("Cancel"), buttons), plain("btn", T("Create"), make));
+    input.focus();
+  }
+  path.oninput = () => { use.disabled = !path.value.trim(); use.textContent = here && path.value === here.path ? T("Use {name}", { name: base(here.path) }) : T("Open"); };
+  path.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); go(path.value); } };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (path.value !== here?.path) { await go(path.value); return; }  // typed, not opened yet
+    useFolder(here.path); box.close();
+  };
+  box.onclose = () => (folder ? goal : $("#b-cwd")).focus();
+  form.append(el("h2", "", T("Choose a folder")), el("div", "where", path), places, dirs, err, acts);
+  box.replaceChildren(form);
+  buttons();
+  box.showModal();
+  await go(start, true);
+  use.focus();
+}
+
 $("#newtask").onsubmit = async (ev) => {
   ev.preventDefault();
-  const err = $("#formerr"), cwd = $("#cwd").value.trim(), verify = $("#verify").value.trim();
+  const err = $("#formerr"), cwd = folder, verify = $("#verify").value.trim();
   if ($("#go").disabled) return;
-  if (verify && !cwd) { err.textContent = T("The verify command needs a folder to run in. Choose one first."); openField("cwd", true); return; }
-  const away = $("#unattended").checked;
+  if (verify && !cwd) { err.textContent = T("The verify command needs a folder to run in. Choose one first."); choose(""); return; }
+  const away = $("#unattended").checked && who !== "antigravity";
   $("#go").disabled = true; err.textContent = "";
   try {
-    const { task_id } = await api("/api/tasks", { goal: goal.value.trim(), cwd: cwd || null, verify, mock: $("#mock").checked, questions: away ? "assume" : "ask", auto_resume: away });
+    const { task_id } = await api("/api/tasks", { goal: goal.value.trim(), cwd: cwd || null, verify, mock: who === "mock", who: who === "mock" ? "team" : who, questions: away ? "assume" : "ask", auto_resume: away });
     goal.value = ""; grow();
-    $("#unattended").checked = false; $("#away-note").hidden = true;  // chosen anew for each task, because it can use up allowance
-    openField("cwd", false); openField("verify", false);
+    $("#unattended").checked = false; who = usual(); drawWho();  // chosen anew for each task
+    openVerify(false);
     location.hash = "task=" + task_id;
   } catch (e) {
     err.textContent = problem(e);
-    if (/directory does not exist/i.test(e.message)) openField("cwd", true);
   }
   ready();
 };
+
+// ---- settings -----------------------------------------------------------------------
+const EFFORT = { low: "low", medium: "medium", high: "high", xhigh: "very high", max: "maximum" };
+const FAMILY = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable" };
+/** "claude-opus-5-6" is shown as "Opus 5.6", and "opus" as "Opus". */
+function modelName(m) {
+  if (FAMILY[m]) return FAMILY[m];
+  const x = m.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/);
+  return x ? `${FAMILY[x[1]] || x[1]} ${x[2]}${x[3] ? "." + x[3] : ""}` : m;
+}
+function drawSettings(s) {
+  const box = $("#settings"), saved = el("p", "saved"), OTHER = "\n";  // no model can have that name
+  saved.setAttribute("role", "status");
+  const save = async (change, control) => {
+    saved.className = "saved"; saved.textContent = "";
+    try {
+      s = await api("/api/settings", change);
+      changed("settings", s);
+      saved.textContent = T("Saved. Used from the next task on.");
+      await loadConfig();
+      return true;
+    } catch (e) { saved.className = "saved bad"; saved.textContent = problem(e); control.reset(); return false; }
+  };
+  const row = (name, text, control, key) => {
+    const fixed = s.locked[key];
+    for (const c of [control, ...control.querySelectorAll("select")]) if (c.matches("select, input")) c.setAttribute("aria-label", name);
+    if (fixed) for (const c of [control, ...control.querySelectorAll("*")]) c.disabled = true;
+    return el("div", "setting", el("div", "", el("b", "", name), el("p", "", fixed ? T("Fixed by the environment variable {name}.", { name: fixed }) : text)), el("div", "control", control));
+  };
+  const select = (options, value, pick) => {
+    const e = el("select", "", ...options.map(([v, text]) => { const o = el("option", "", text); o.value = v; return o; }));
+    e.value = value;
+    e.reset = () => { e.value = value; };
+    e.onchange = async () => { const v = e.value; if (await pick(v, e) !== false) value = v; };
+    return e;
+  };
+  const toggle = (key) => {
+    const e = el("input", "switch");
+    e.type = "checkbox"; e.checked = s[key]; e.setAttribute("role", "switch");
+    e.reset = () => { e.checked = !e.checked; };
+    e.onchange = () => save({ [key]: e.checked }, e);
+    return e;
+  };
+  /** A list of models, with room to type one that isn't on it. */
+  const models = (key, options, value) => {
+    const wrap = el("div", "control"), own = el("input");
+    own.type = "text"; own.hidden = true; own.placeholder = T("Model name"); own.setAttribute("aria-label", T("Model name"));
+    if (!options.some(([v]) => v === value)) options = [[value, key === "model" ? modelName(value) : value], ...options];
+    const list = select([...options, [OTHER, T("Another model…")]], value, (v, e) => {
+      own.hidden = v !== OTHER;
+      if (v === OTHER) { own.focus(); return false; }
+      return save({ [key]: v }, e);
+    });
+    own.reset = () => {};
+    own.onchange = async () => { if (own.value.trim() && await save({ [key]: own.value.trim() }, own)) { const said = saved.textContent; drawSettings(s); $("#settings .saved").textContent = said; } };
+    wrap.append(list, own);
+    return wrap;
+  };
+  const claude = s.backend === "api"
+    ? [["claude-opus-5-6", "Opus 5.6"], ["claude-sonnet-5-6", "Sonnet 5.6"], ["claude-haiku-5-5", "Haiku 5.5"], ["claude-fable-5-2", "Fable 5.2"]]
+    : [["opus", T("Opus, latest version")], ["sonnet", T("Sonnet, latest version")], ["haiku", T("Haiku, latest version")], ["fable", T("Fable, latest version")]];
+  const agyRow = (names, text) => row(T("Model"), text, models("agy_model", [["", T("Antigravity chooses")], ...names.map((n) => [n, n])], s.agy_model || ""), "agy_model");
+  const agy = agyRow([], s.agy_configured ? T("Asking Antigravity for its models…") : T("Antigravity isn't connected."));
+  const theme = select([["", T("Same as the system")], ["light", T("Light")], ["dark", T("Dark")]], document.documentElement.dataset.theme || "", (v) => { document.documentElement.dataset.theme = v; store.set("theme", v); });
+  const language = select([["zh", "繁體中文"], ["en", "English"]], lang, (v) => { if (v !== lang) $("#lang").click(); });
+  box.replaceChildren(el("h2", "", T("Settings")), el("p", "", T("Models and behaviour are saved in harness.toml, so the command line and Claude Desktop use them too. Tasks already running keep what they started with.")), saved,
+    el("h3", "sub", "Claude"),
+    row(T("Model"), s.backend === "api" ? T("Billed to your Anthropic API key.") : T("Opus suits planning and checking. Sonnet and Haiku are faster and use less of your plan. Fable may be billed separately, depending on your plan."), models("model", claude, s.model), "model"),
+    row(T("Effort"), T("Higher thinks longer and uses more of your plan."), select(s.efforts.map((e) => [e, T(EFFORT[e])]), s.effort, (v, e) => save({ effort: v }, e)), "effort"),
+    el("h3", "sub", "Antigravity"), agy,
+    el("h3", "sub", T("How the team works")),
+    row(T("Learn from tasks"), T("After each task Claude looks back and keeps useful lessons. One more Claude call per task."), toggle("learn"), "learn"),
+    row(T("Check cited sources"), T("For research, opens the pages an answer cites and checks that they say so."), toggle("check_sources"), "check_sources"),
+    row(T("Make tasks undoable"), T("Saves the folder before a task changes it."), toggle("restore_points"), "restore_points"),
+    el("h3", "sub", T("This page")),
+    row(T("Theme"), "", theme), row(T("Language"), "", language),
+    el("p", "fine", T("Settings file: {path}", { path: s.file })));
+  if (s.agy_configured) api("/api/agy-models").catch(() => []).then((names) => {
+    if (agy.isConnected) agy.replaceWith(agyRow(names, names.length ? T("These are the models your Antigravity account offers.") : T("Antigravity's list of models couldn't be read. You can type a name.")));
+  });
+}
 
 // ---- start --------------------------------------------------------------------------
 function speak(next) {
@@ -939,6 +1171,7 @@ function speak(next) {
   }
   $("#lang").textContent = lang === "zh" ? "English" : "繁體中文";
   fields();
+  drawWho();
   if (config) drawConfig();
 }
 $("#lang").onclick = () => {
@@ -949,8 +1182,7 @@ $("#lang").onclick = () => {
   if (cur) { cur.blocks.clear(); $("#task").replaceChildren(); }
   heading(); drawTasks();
   if (page === "task" && cur.task) drawTask();
-  $("#scroller").scrollTop = at;
-  refresh();
+  refresh().then(() => { $("#scroller").scrollTop = at; });
 };
 speak(store.get("lang") || (/^zh/i.test(navigator.language) ? "zh" : "en"));
 if (narrow() || store.get("sidebar") === "0") $("#app").classList.add("side-off");

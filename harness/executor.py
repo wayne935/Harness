@@ -1,7 +1,8 @@
 """Executors: the "hands" of the team.
 
 `AgyBridgeExecutor` talks to Antigravity through the agy-bridge MCP server
-(launched as a local stdio subprocess). `MockExecutor` is a stand-in for tests
+(launched as a local stdio subprocess). `ClaudeCodeExecutor` is Claude Code doing the
+hands-on work itself, for tasks given to Claude alone. `MockExecutor` is a stand-in for tests
 and for trying the harness without Antigravity installed.
 """
 
@@ -9,12 +10,17 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Protocol
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+
+from .config import Settings
+from .limits import NO_RETRY
+from .orchestrator import call_claude, find_claude
 
 
 @dataclass
@@ -117,6 +123,46 @@ class AgyBridgeExecutor:
         return await self._call("follow_up", args)
 
 
+class ClaudeCodeExecutor:
+    """Claude Code working in the folder by itself, for tasks given to Claude alone.
+
+    It runs as you would use it in a terminal, with your own skills, plugins and CLAUDE.md. Nobody is
+    there to approve actions, so it runs in auto mode: Claude Code reviews each action and blocks risky
+    ones. The harness and agy-bridge tools are off, or Claude could hand the task back to the team.
+    """
+
+    def __init__(self, settings: Settings):
+        self.cmd = find_claude(settings)
+        self.args = ["--model", settings.model, "--effort", settings.effort, "--permission-mode", "auto",
+                     "--disallowedTools", "mcp__harness,mcp__agy-bridge"]
+        self.timeout_s = settings.agy_timeout  # doing the work takes as long as it would take Antigravity
+        self._tmp: tempfile.TemporaryDirectory | None = None
+
+    async def __aenter__(self) -> "ClaudeCodeExecutor":
+        self._tmp = tempfile.TemporaryDirectory(prefix="harness-claude-", ignore_cleanup_errors=True)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        if self._tmp:
+            self._tmp.cleanup()
+
+    async def _call(self, args: list[str], prompt: str, cwd: str | None) -> ExecResult:
+        assert self._tmp, "use ClaudeCodeExecutor as an async context manager"
+        try:
+            data = await call_claude(self.cmd, [*args, *self.args], prompt, cwd or self._tmp.name, self.timeout_s)
+        except RuntimeError as e:
+            if NO_RETRY.search(str(e)):  # a usage limit or the sign-in: the task pauses and says so
+                raise
+            return ExecResult(output=str(e), is_error=True)
+        return ExecResult(output=str(data.get("result") or ""), session_id=data.get("session_id"))
+
+    async def run(self, prompt: str, cwd: str | None) -> ExecResult:
+        return await self._call([], prompt, cwd)
+
+    async def follow_up(self, session_id: str, question: str, cwd: str | None) -> ExecResult:
+        return await self._call(["--resume", session_id], question, cwd)
+
+
 class MockExecutor:
     """Pretends to be Antigravity. Replies come from a script, or echo the prompt."""
 
@@ -140,3 +186,28 @@ class MockExecutor:
     async def follow_up(self, session_id: str, question: str, cwd: str | None) -> ExecResult:
         self.calls.append(("follow_up", question))
         return ExecResult(output=self._next(question), session_id=session_id)
+
+
+def alone(options: dict) -> str | None:
+    """Who does the whole task alone, "claude" or "antigravity". None for the team (and for dry runs)."""
+    who = options.get("who")
+    return who if who in ("claude", "antigravity") and not options.get("mock") else None
+
+
+def cannot_run(settings: Settings, options: dict) -> str | None:
+    """Why these settings can't run a task with these options, or None if they can."""
+    if options.get("mock"):
+        return None
+    if alone(options) == "claude":
+        return "Claude can only work alone through Claude Code (backend = \"claude-code\")." if settings.backend == "api" else None
+    return None if settings.agy_command else (
+        "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached. Set it and restart, or give the task to Claude alone.")
+
+
+def executor_for(settings: Settings, options: dict) -> Executor:
+    """The one that does the hands-on work for a task with these options."""
+    if options.get("mock"):
+        return MockExecutor()
+    if alone(options) == "claude":
+        return ClaudeCodeExecutor(settings)
+    return AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)

@@ -20,6 +20,7 @@ import socket
 import sys
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -29,9 +30,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import checks as checklib
-from . import learning, practice, restore
+from . import folders, learning, practice, preferences, restore
 from .config import Settings, clean_path
-from .executor import AgyBridgeExecutor, MockExecutor
+from .executor import alone, cannot_run, executor_for
 from .loop import CannotResume, Harness, claim, pause, pause_orphans, submit_answers
 from .orchestrator import Orchestrator, make_orchestrator
 from .store import FolderBusy, Store
@@ -76,11 +77,29 @@ class NewTask(BaseModel):
     goal: str = Field(min_length=1)
     cwd: str | None = None
     mock: bool = False
+    who: Literal["team", "claude", "antigravity"] = Field(
+        "team", description="team: Claude plans and checks, Antigravity does the work. Or give it to one of them alone")
     verify: str = Field("", description="Command run in cwd to check the work; must exit 0")
     questions: Literal["ask", "assume", "off"] = Field(
         "off", description="If the goal is unclear: ask the user first, go with Claude's suggestions, or don't look")
 
     auto_resume: bool = Field(False, description="Carry on by itself when a Claude usage limit is over")
+
+
+class Preferences(BaseModel):
+    """Only the settings to change."""
+    model_config = {"extra": "forbid"}
+    model: str | None = None
+    effort: str | None = None
+    agy_model: str | None = None
+    learn: bool | None = None
+    check_sources: bool | None = None
+    restore_points: bool | None = None
+
+
+class NewFolder(BaseModel):
+    parent: str = Field(min_length=1)
+    name: str
 
 
 class AutoResume(BaseModel):
@@ -106,7 +125,9 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.db_path)
-    make_orch = orchestrator_factory or (lambda: make_orchestrator(settings))
+
+    def make_orch(s: Settings) -> Orchestrator:
+        return orchestrator_factory() if orchestrator_factory else make_orchestrator(s)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -118,6 +139,7 @@ def create_app(
     app.state.store = store
     app.state.running: dict[str, asyncio.Task] = {}  # tasks started from this dashboard, by task id
     app.state.round_task = None
+    app.state.agy_models = []
 
     # All endpoints are async so every DB call runs on the event loop thread
     # (the Store shares one sqlite connection).
@@ -141,8 +163,47 @@ def create_app(
             "max_attempts": settings.max_attempts,
             "agy_configured": bool(settings.agy_command),
             "learn": settings.learn,
+            "backend": settings.backend,
             "db_path": str(settings.db_path),
         }
+
+    @app.get("/api/settings")
+    async def get_settings():
+        return preferences.current(settings)
+
+    @app.post("/api/settings")
+    async def save_settings(body: Preferences, request: Request):
+        """Change settings for the tasks started from now on, and remember them in harness.toml."""
+        _guard_local(request)
+        try:
+            preferences.save(settings, body.model_dump(exclude_unset=True))
+        except preferences.PreferenceError as e:
+            raise HTTPException(400, str(e))
+        return preferences.current(settings)
+
+    @app.get("/api/agy-models")
+    async def agy_models(request: Request):
+        """The Antigravity models to choose from. Empty if Antigravity can't say."""
+        _guard_host(request)
+        if not app.state.agy_models:  # takes a few seconds, so ask once
+            app.state.agy_models = await asyncio.to_thread(preferences.agy_models)
+        return app.state.agy_models
+
+    @app.get("/api/folders")
+    async def list_folders(request: Request, path: str = ""):
+        _guard_host(request)
+        try:
+            return await asyncio.to_thread(folders.listing, path)
+        except folders.FolderError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/folders", status_code=201)
+    async def new_folder(body: NewFolder, request: Request):
+        _guard_local(request)
+        try:
+            return {"path": folders.create(body.parent, body.name)}
+        except folders.FolderError as e:
+            raise HTTPException(400, str(e))
 
     @app.get("/api/tasks")
     async def list_tasks(limit: int = 50):
@@ -246,18 +307,18 @@ def create_app(
         _guard_local(request)
         if app.state.round_task is not None and not app.state.round_task.done():
             raise HTTPException(409, "A practice round is already running")
-        if not body.mock and not settings.agy_command:
-            raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set. Tick 'mock executor' or set it and restart.")
+        _guard_runnable({"mock": body.mock})
         try:
             tasks = practice.load_suite(None, body.only or None)
         except ValueError as e:
             raise HTTPException(400, str(e))
         round_id = store.create_round(body.label)
-        executor = MockExecutor() if body.mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+        s = replace(settings)  # settings changed on the page meanwhile count from the next round
+        executor = executor_for(s, {"mock": body.mock})
 
         async def run():
             async with executor:
-                await practice.run_round(settings, store, make_orch, executor, tasks, round_id=round_id)
+                await practice.run_round(s, store, lambda: make_orch(s), executor, tasks, round_id=round_id)
 
         # On the task itself, not inside run(): a round stopped before it began never enters run().
         t = asyncio.create_task(run())
@@ -268,10 +329,7 @@ def create_app(
     @app.post("/api/tasks", status_code=202)
     async def start_task(body: NewTask, request: Request):
         _guard_local(request)
-        if not body.mock and not settings.agy_command:
-            raise HTTPException(
-                400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached. Tick 'mock executor' or set it and restart."
-            )
+        _guard_runnable({"mock": body.mock, "who": body.who})
         goal = body.goal.strip()
         if not goal:
             raise HTTPException(400, "The task is empty")
@@ -285,11 +343,11 @@ def create_app(
 
         try:
             task_id = store.create_task(goal, cwd, {k: v for k, v in (
-                ("verify", verify), ("mock", body.mock), ("questions", body.questions if body.questions != "off" else ""),
+                ("verify", verify), ("mock", body.mock), ("who", body.who if body.who != "team" else ""), ("questions", body.questions if body.questions != "off" else ""),
                 ("auto_resume", body.auto_resume)) if v})
         except FolderBusy as e:
             raise HTTPException(409, str(e))
-        launch(task_id, body.mock, lambda h: h.run_task(goal, cwd, task_id=task_id))
+        launch(task_id, lambda h: h.run_task(goal, cwd, task_id=task_id))
         return {"task_id": task_id}
 
     @app.post("/api/tasks/{task_id}/resume", status_code=202)
@@ -302,14 +360,12 @@ def create_app(
         return {"task_id": task_id}
 
     def carry_on(task_id: str) -> None:
-        mock = bool(store.task(task_id)["options"].get("mock"))
-        if not mock and not settings.agy_command:
-            raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached.")
+        _guard_runnable(store.task(task_id)["options"])
         try:
             claim(store, task_id)
         except CannotResume as e:
             raise HTTPException(409, str(e))
-        launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
+        launch(task_id, lambda h: h.resume_task(task_id, claimed=True))
 
     @app.post("/api/tasks/{task_id}/auto-resume")
     async def auto_resume(task_id: str, body: AutoResume, request: Request):
@@ -346,14 +402,12 @@ def create_app(
         task = store.task(task_id)
         if not task:
             raise HTTPException(404, "No such task")
-        mock = bool(task["options"].get("mock"))
-        if not mock and not settings.agy_command:
-            raise HTTPException(400, "AGY_BRIDGE_COMMAND is not set, so Antigravity can't be reached.")
+        _guard_runnable(task["options"])
         try:
             submit_answers(store, task_id, body.answers)
         except CannotResume as e:
             raise HTTPException(409, str(e))
-        launch(task_id, mock, lambda h: h.resume_task(task_id, claimed=True))
+        launch(task_id, lambda h: h.resume_task(task_id, claimed=True))
         return {"task_id": task_id}
 
     @app.post("/api/tasks/{task_id}/stop")
@@ -401,14 +455,18 @@ def create_app(
         await _cancel(t)
         return {"stopped": True}
 
-    def launch(task_id: str, mock: bool, go) -> None:
-        """Run a task in the background, with its own executor."""
-        executor = MockExecutor() if mock else AgyBridgeExecutor(settings.agy_command, settings.agy_model, settings.agy_timeout)
+    def _guard_runnable(options: dict) -> None:
+        if why := cannot_run(settings, options):
+            raise HTTPException(400, why)
+
+    def launch(task_id: str, go) -> None:
+        """Run a task in the background, with its own executor and with the settings as they are now."""
+        s, options = replace(settings), store.task(task_id)["options"]
 
         async def run():
             try:
-                async with executor:
-                    await go(Harness(settings, store, make_orch(), executor))
+                async with executor_for(s, options) as executor:
+                    await go(Harness(s, store, None if alone(options) else make_orch(s), executor))
             except BaseException as e:  # the harness already paused it; this catches executor startup errors
                 if store.task(task_id)["status"] == "running":
                     pause(store, task_id, e)
@@ -433,10 +491,14 @@ async def _cancel(t: asyncio.Task, wait: float = 15) -> None:
     await asyncio.wait({t}, timeout=wait)
 
 
-def _guard_local(request: Request) -> None:
+def _guard_host(request: Request) -> None:
     host = (request.headers.get("host") or "").rsplit(":", 1)[0]
     if host not in LOCAL_HOSTS:
         raise HTTPException(403, "Dashboard only accepts requests addressed to localhost")
+
+
+def _guard_local(request: Request) -> None:
+    _guard_host(request)
     origin = request.headers.get("origin")
     if origin and (urlparse(origin).hostname or "") not in LOCAL_HOSTS:
         raise HTTPException(403, "Cross-site request refused")
