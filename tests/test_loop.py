@@ -103,3 +103,43 @@ def test_agy_bridge_executor_over_real_mcp_stdio():
     assert "did: make a file" in first.output
     assert first.session_id == "sess-123"
     assert "followed up on sess-123: and test it" in second.output
+
+
+def test_a_retry_reaches_the_same_bridge_session(tmp_path):
+    server = str(Path(__file__).with_name("fake_agy_bridge.py"))
+    store = Store(tmp_path / "h.db")
+
+    async def go():
+        async with AgyBridgeExecutor([sys.executable, server]) as ex:
+            return await Harness(Settings(learn=False), store, ScriptedOrchestrator([False, True]), ex).run_task("one thing")
+
+    task_id, res = asyncio.run(go())
+    assert res.passed
+    sent = [e["payload"] for e in store.events(task_id) if e["phase"] == "probe_send"]
+    assert [("follow_up" in p) for p in sent] == [False, True]
+
+
+def test_session_id_comes_only_from_the_bridges_own_line():
+    from types import SimpleNamespace as NS
+
+    from harness.executor import _parse_tool_result
+
+    def parse(text):
+        return _parse_tool_result(NS(content=[NS(type="text", text=text)])).session_id
+
+    talk = "I set session_id = request.cookies and renamed session: old (use follow_up)."
+    assert parse(talk) is None
+    assert parse(talk + "\n\n---\n[agy-bridge] model: agy default") is None
+    footer = "[agy-bridge] model: Gemini 3 Flash (High) | note: x | session: 1f-2_b (use follow_up to continue)"
+    assert parse(f"{talk}\r\n\r\n---\r\n{footer}") == "1f-2_b"
+
+
+def test_the_time_limit_reaches_the_bridge(monkeypatch):
+    monkeypatch.delenv("AGY_TIMEOUT", raising=False)
+    server = str(Path(__file__).with_name("fake_agy_bridge.py"))
+
+    async def go():
+        async with AgyBridgeExecutor([sys.executable, server], timeout_s=1800) as ex:
+            return await ex.run("x", cwd=None)
+
+    assert "timeout: 1800" in asyncio.run(go()).output
