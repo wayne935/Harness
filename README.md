@@ -342,6 +342,12 @@ harness resume <task_id> --force                        # ...still marked runnin
 - **Pause:** if Claude can't be reached (for example, a usage limit), if Antigravity errors twice in a row, or if you press Ctrl+C, the task becomes `paused` instead of failed. Short-lived Claude errors are retried first.
 - **After a usage limit:** Claude's message says when the limit resets. A task started with **Don't wait for me** (or `--auto-resume`) carries on by itself a couple of minutes later, as long as `harness serve` is running and the computer is awake; after sleep it carries on when it wakes. This is off otherwise, because it uses up your new allowance. A paused task shows the time, and one click turns it on or off for that task. Antigravity limits and practice rounds don't resume by themselves; a practice round that hits a limit stops and isn't compared with full rounds.
 - **Resume:** finished steps and decisions are read back from `harness.db`, so only the interrupted call is done again. Use the same folder. The dashboard has a Resume button.
+- **One task per folder:** a task can't start or resume in a folder where another one is running, or in a folder inside it. Two tasks there would overwrite each other's files and be judged by each other's changes. This covers every window that uses the same `harness.db`. It doesn't stop you or another program from changing files; do that after the task.
+- **Undo:** just before Antigravity's first run in a folder, the harness saves the folder's files, and again when the task ends. **Undo this task's changes** on the task page (or `harness undo <id>`) shows what will happen, then puts the files back. **Bring the changes back** (`harness redo <id>`) reverses it.
+  - It needs git installed, but not a git project. The copies are in `.harness/checkpoints` next to `harness.db`, on your computer only. Your own repository's commits, branches and staged changes are not touched, so if Antigravity made a commit, undo puts the files back but the commit stays.
+  - A file changed again after the task is kept as it is and listed.
+  - Files your `.gitignore` leaves out, `node_modules`, virtual environments and git repositories inside the folder are not covered. Private files that `.gitignore` doesn't leave out are copied like any other.
+  - A folder with more than 20,000 files or 1 GB gets no restore point; the task runs anyway and its page says so. The last 30 tasks per folder are kept. Turn it off with `restore_points = false`.
 - **What Claude sees:** before planning, up to 200 file names, the project's rules files and the README, all shortened if long. When checking, diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
 
 ## Checking cited sources
@@ -429,6 +435,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `check_sources` | `HARNESS_CHECK_SOURCES` | `true` | Open the pages a research answer cites and check that they say so |
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
+| `restore_points` | `HARNESS_RESTORE_POINTS` | `true` | Save the folder before a task changes it, so the task can be undone |
 | `recall_limit` | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
 | `workspaces` | `HARNESS_WORKSPACES` | `.harness/workspaces` | Where practice rounds create task folders |
 | `grade_timeout` | `HARNESS_GRADE_TIMEOUT` | `300` | Seconds a practice grading command may run |
@@ -448,6 +455,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
 | `harness/briefing.py` | What each side is told before it works: the folder and its rules, earlier results, the success criteria |
 | `harness/sources.py` | Opens cited public web pages and settles which statements they back |
+| `harness/restore.py` | Restore points: saves the folder before a task, and undo and redo |
 | `harness/limits.py` | Reads when a Claude usage limit resets |
 | `harness/store.py` | SQLite schema and read/write helpers |
 | `harness/server.py` | Dashboard API (FastAPI) |

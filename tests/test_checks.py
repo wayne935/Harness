@@ -120,7 +120,7 @@ def test_gate_sends_violation_back_to_executor_without_asking_claude(tmp_path):
     phases = [e["phase"] for e in store.events(task_id)]
     # Claude's check ran once (attempt 2); attempt 1 was stopped by the gate
     assert phases.count("check") == 1
-    assert phases == ["task_start", "propose", "probe_send", "probe_result", "gate",
+    assert phases == ["task_start", "propose", "restore_point", "probe_send", "probe_result", "gate",
                       "probe_send", "probe_result", "gate", "evidence", "check", "gate", "task_end"]
     c = store.check(cid)
     assert c["runs"] == 3 and c["catches"] == 1

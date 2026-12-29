@@ -41,11 +41,11 @@ import time
 from dataclasses import dataclass
 
 from . import checks as checklib
-from . import briefing, evidence, learning, limits, sources
+from . import briefing, evidence, learning, limits, restore, sources
 from .config import Settings
 from .executor import ExecResult, Executor
 from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
-from .store import Store
+from .store import FolderBusy, Store
 
 MAX_EXEC_ERRORS = 2   # executor errors in a row before the task is paused
 
@@ -145,6 +145,12 @@ class Harness:
                     passed, notes = False, f"grader crashed: {type(e).__name__}: {e}"
                 self.store.log(task_id, None, "harness", "grade", {"passed": passed, "self_passed": self_passed, "notes": notes})
                 res = NodeResult(res.goal, res.result, passed)
+            # while the folder is still ours: once the task is finished, another one may start in it
+            changed = None
+            if task_before is not None:
+                changed = checklib.changed(task_before, await asyncio.to_thread(checklib.snapshot, cwd))
+                if restore.has_point(self.store, task_id):
+                    await asyncio.to_thread(restore.save_end, self.store, task_id, cwd)
         except NeedsAnswers:
             self.store.finish_task(task_id, "waiting", None)
             return task_id, NodeResult(goal, "", False)
@@ -153,9 +159,6 @@ class Harness:
             raise
         self.store.finish_task(task_id, "succeeded" if res.passed else "failed", res.result)
         self.store.log(task_id, None, "harness", "task_end", {"passed": res.passed})
-        changed = None
-        if task_before is not None:
-            changed = checklib.changed(task_before, await asyncio.to_thread(checklib.snapshot, cwd))
         await self.learn(task_id, res.passed, {"passed": res.passed, "cwd": cwd, "changed": changed})
         return task_id, res
 
@@ -468,7 +471,7 @@ class Harness:
             if st.pending is None:
                 if st.attempts >= self.s.max_attempts:
                     return NodeResult(goal, st.summary, False)
-                out = await self._execute(log, st, proposal, cwd)
+                out = await self._execute(task_id, log, st, proposal, cwd)
                 if out.is_error:
                     errors += 1
                     if errors >= MAX_EXEC_ERRORS:
@@ -522,9 +525,19 @@ class Harness:
                 return NodeResult(goal, check.summary or out.output, True)
             failed(check.feedback or _FALLBACK, check.summary or out.output)
 
-    async def _execute(self, log, st: ProbeState, proposal, cwd) -> ExecResult:
+    async def _restore_point(self, task_id, cwd) -> None:
+        """Save the folder before the task's first executor run. Without one the work goes on, and the log says so."""
+        if not cwd or not self.s.restore_points or self._goal.startswith("[practice: "):
+            return
+        if any(e["phase"] in ("restore_point", "probe_send") for e in self.store.events(task_id)):
+            return
+        self.store.log(task_id, None, "harness", "restore_point",
+                       await asyncio.to_thread(restore.save_start, self.store, task_id, cwd))
+
+    async def _execute(self, task_id, log, st: ProbeState, proposal, cwd) -> ExecResult:
         """One executor run: a follow-up in the same session if there is one, else a fresh run."""
         attempt = st.attempts + 1
+        await self._restore_point(task_id, cwd)
         if st.interrupted:  # we never heard back, so the old session can't be trusted to be idle
             st.session_id = None
             st.feedback = _after_error("the run was interrupted", st.feedback)
@@ -594,7 +607,7 @@ def submit_answers(store: Store, task_id: str, given: list[str] | None) -> None:
     questions = open_questions(store, task_id)
     if task["cwd"] and not os.path.isdir(task["cwd"]):
         raise CannotResume(f"The task's working folder is gone: {task['cwd']}")
-    if not questions or not store.claim_paused(task_id, status="waiting"):
+    if not questions or not _claim(store, task_id, status="waiting"):
         raise CannotResume("This task isn't waiting for answers.")
     node = next(n["id"] for n in store.nodes(task_id) if n["parent_id"] is None)
     # `assumed` means nobody was asked; here the user chose, even if they chose the suggestions
@@ -607,6 +620,13 @@ def pause_orphans(store: Store) -> None:
         pause(store, tid, Orphaned())
 
 
+def _claim(store: Store, task_id: str, **kw) -> bool:
+    try:
+        return store.claim_paused(task_id, **kw)
+    except FolderBusy as e:
+        raise CannotResume(str(e))
+
+
 def claim(store: Store, task_id: str, force: bool = False) -> dict:
     """Take a paused task for resuming. Raises CannotResume with a readable reason."""
     pause_orphans(store)
@@ -615,7 +635,9 @@ def claim(store: Store, task_id: str, force: bool = False) -> dict:
         raise CannotResume(f"No task {task_id}")
     if task["cwd"] and not os.path.isdir(task["cwd"]):
         raise CannotResume(f"The task's working folder is gone: {task['cwd']}")
-    if not store.claim_paused(task_id, force):
+    if restore.is_undone(store, task_id):
+        raise CannotResume("This task's changes were undone. Bring them back before you resume it.")
+    if not _claim(store, task_id, force=force):
         if task["status"] == "running":
             raise CannotResume("The task is marked as running. If the window or computer running it was closed, take it "
                                f"over with: harness resume {task_id} --force")

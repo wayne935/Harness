@@ -28,7 +28,7 @@ from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import CannotResume, Harness, claim, open_questions, pause, submit_answers
 from .orchestrator import make_orchestrator
-from .store import Store
+from .store import FolderBusy, Store
 
 
 async def _run(args, settings: Settings) -> int:
@@ -48,9 +48,13 @@ async def _run(args, settings: Settings) -> int:
         print("--verify needs --cwd: the folder to run the command in", file=sys.stderr)
         return 1
     orch = make_orchestrator(settings)
-    task_id = store.create_task(args.goal, cwd, {k: v for k, v in (
-        ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else ""),
-        ("auto_resume", args.auto_resume)) if v})
+    try:
+        task_id = store.create_task(args.goal, cwd, {k: v for k, v in (
+            ("verify", args.verify), ("mock", args.mock), ("questions", args.questions if args.questions != "off" else ""),
+            ("auto_resume", args.auto_resume)) if v})
+    except FolderBusy as e:
+        print(e, file=sys.stderr)
+        return 1
     print(f"Task {task_id} started")
     return await _finish(store, task_id, executor, lambda ex: Harness(settings, store, orch, ex).run_task(
         args.goal, cwd, task_id=task_id))
@@ -119,6 +123,35 @@ def _ask_user(questions: list[dict]) -> list[str]:
             got = ""
         out.append(q["options"][int(got) - 1] if got.isdecimal() and 1 <= int(got) <= len(q["options"]) else got)
     return out
+
+
+def _undo(args, settings: Settings) -> int:
+    from .restore import RestoreError, undo
+
+    store, redo = Store(settings.db_path), args.cmd == "redo"
+    try:
+        plan = undo(store, args.task_id, redo, preview=True)
+        for key, what in (("write", "put back"), ("delete", "delete"), ("kept", "keep (changed since)"),
+                          ("nested", "leave alone (a git repository of its own)")):
+            for path in plan[key]:
+                print(f"  {what}: {path}")
+        if not plan["write"] and not plan["delete"]:
+            print("There is nothing to put back.")
+            return 0
+        if not args.yes:
+            try:
+                if input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+                    return 1
+            except EOFError:
+                return 1
+        done = undo(store, args.task_id, redo)
+    except RestoreError as e:
+        print(e, file=sys.stderr)
+        return 1
+    for path in done["failed"]:
+        print(f"Could not be put back (open in another program?): {path}", file=sys.stderr)
+    print("Done. Bring the changes back with: harness redo " + args.task_id if not redo else "Done. The changes are back.")
+    return 1 if done["failed"] else 0
 
 
 def _show(args, settings: Settings) -> int:
@@ -311,6 +344,11 @@ def main(argv: list[str] | None = None) -> int:
     rs.add_argument("task_id")
     rs.add_argument("--force", action="store_true",
                     help="also take over a task still marked running because its window or computer was closed")
+    for name, text in (("undo", "put a task's folder back to how it was before the task"),
+                       ("redo", "bring back the changes that undo took away")):
+        u = sub.add_parser(name, help=text)
+        u.add_argument("task_id")
+        u.add_argument("--yes", action="store_true", help="don't ask first")
     s = sub.add_parser("show", help="show a task's trace")
     s.add_argument("task_id")
     sub.add_parser("list", help="list recent tasks")
@@ -391,6 +429,8 @@ def main(argv: list[str] | None = None) -> int:
         return _lessons(args, settings)
     if args.cmd == "checks":
         return _checks(args, settings)
+    if args.cmd in ("undo", "redo"):
+        return _undo(args, settings)
     if args.cmd == "show":
         return _show(args, settings)
     return _list(args, settings)
