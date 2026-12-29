@@ -537,8 +537,17 @@ class Harness:
                 pages = await sources.open_all(links, self._pages)
                 if not links:
                     seen.append("The answer cites no web pages.")
-            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output, evidence="\n\n".join(seen),
-                                    **({"sources": sources.for_claude(links, pages)} if links else {}))
+            extra = {"sources": sources.for_claude(links, pages)} if links else {}
+            check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output,
+                                    evidence="\n\n".join(seen), **extra)
+            if check.show_files and not check.passed and changed:
+                # the evidence was cut for length: show the rest once, which is far cheaper than another run
+                names, text = await asyncio.to_thread(evidence.whole, cwd, changed, check.show_files)
+                if names:
+                    log("harness", "show_files", {"attempt": attempt, "files": names})
+                    seen.append(text)
+                    check = await self._ask(task_id, node, self.orch.check, goal, proposal, out.output,
+                                            evidence="\n\n".join(seen), **extra)
             if links:
                 claims = sources.settle([c.model_dump() for c in getattr(check, "claims", [])], pages)
                 log("harness", "sources", {"attempt": attempt, "claims": claims, "pages": [
@@ -548,7 +557,7 @@ class Harness:
                 if wrong:  # whatever Claude decided overall
                     check.feedback = wrong if check.passed else f"{check.feedback}\n\n{wrong}".strip()
                     check.passed = False
-            log("orchestrator", "check", {"attempt": attempt, **check.model_dump()})
+            log("orchestrator", "check", {"attempt": attempt, **check.model_dump(exclude={"show_files"})})
             if check.passed:
                 return NodeResult(goal, check.summary or out.output, True)
             failed(check.feedback or _FALLBACK, check.summary or out.output)
