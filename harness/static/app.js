@@ -93,7 +93,14 @@ setInterval(() => { for (const t of document.querySelectorAll("[data-since]")) t
 /** Practice tasks carry their id in the goal; show that instead of the boilerplate. */
 function titleOf(goal) {
   const m = goal.match(/^\[practice: ([^\]]+)\]/);
-  return m ? T("Practice: {id}", { id: m[1] }) : oneLine(goal, 120);
+  if (m) return T("Practice: {id}", { id: m[1] });
+  const h = goal.trim().match(/^#{1,6}\s+(.+)/);  // a pasted document: its heading is the title
+  return oneLine(h ? h[1].replace(/[*`]/g, "") : goal, 120);
+}
+/** A step's short name: its 【title】, or else its first line. The whole text is shown inside the step. */
+function stepTitle(goal) {
+  const m = goal.match(/^\s*【([^】]{1,80})】/);
+  return m ? m[1] : oneLine(goal.trim().split("\n")[0], 90);
 }
 
 // ---- a little Markdown (built as DOM nodes, so nothing in a result can run) -------
@@ -190,6 +197,7 @@ function describe(e) {
       const all = [...p.added, ...p.modified, ...p.deleted];
       return { label: all.length ? N(all.length, "{n} file changed", "{n} files changed") : T("No files changed"), snip: all.join(", "), diff: all.length ? p.text : null };
     }
+    case "show_files": return { label: T("Claude read whole files before judging"), snip: p.files.join(", ") };
     case "gate": {
       const fails = p.results.filter((r) => !r.passed);
       return { label: p.passed ? T("Automatic checks passed") : T("Automatic checks found a problem"), bad: !p.passed,
@@ -454,7 +462,7 @@ function activity(last) {
     case "probe_send": return [id, p.follow_up ? T("{who} is fixing it", { who }) : T("{who} is working", { who })];
     case "propose": return p.kind === "split" ? ["claude", T("Claude is planning the first step")] : [id, T("Handing over to {who}", { who })];
     case "probe_result": return p.is_error ? [id, T("Trying {who} again", { who })] : solo ? [id, T("Checking the result")] : ["claude", T("Claude is checking the work")];
-    case "evidence": case "gate": case "verify": case "sources":
+    case "evidence": case "show_files": case "gate": case "verify": case "sources":
       return [solo ? id : "claude", p.passed === false && p.feedback ? T("Sending the problem back") : solo ? T("Checking the result") : T("Claude is checking the work")];
     case "check": return solo ? [id, T("Finishing up")] : p.passed ? ["claude", T("Claude is moving to the next part")] : [id, T("Sending the feedback back")];
     case "retry": return ["claude", T("Claude didn't answer, trying again shortly")];
@@ -515,6 +523,14 @@ function stopButton(path, hint, err) {
   return stop;
 }
 
+/** The step's whole text, folded, as the first row inside it. */
+function fullGoal(goal, key) {
+  const box = el("details", "row", el("summary", "", el("span", "label", T("What this step should do")), el("span", "snip", oneLine(goal)), icon("chevron", "chev")));
+  box.dataset.key = key + "-goal";
+  remember(box, key + "-goal", false, () => box.append(el("div", "body", el("div", "prose", goal))));
+  return box;
+}
+
 const DRAW = {
   ask(b) {
     const box = el("div", "ask", b.goal);
@@ -530,11 +546,12 @@ const DRAW = {
     const n = b.node, runs = b.events.filter((e) => e.phase === "probe_result").length;
     const status = n.status === "running" && b.halted ? "paused" : n.status;
     const aside = el("span", "aside", runs > 1 ? T("{n} runs", { n: runs }) : "");
-    const box = el("details", "step", el("summary", "", statusIcon(status), el("span", "name", b.single ? T("Doing it in one step") : n.goal), aside, icon("chevron", "chev")));
+    const box = el("details", "step", el("summary", "", statusIcon(status), el("span", "name", b.single ? T("Doing it in one step") : stepTitle(n.goal)), aside, icon("chevron", "chev")));
     box.dataset.key = b.key;
     box.style.marginLeft = Math.max(0, n.depth - 1) * 20 + "px";
     // finished steps fold away; what is running or went wrong stays in view
-    remember(box, b.key, status !== "succeeded", () => box.append(el("div", "rows", ...b.events.map((e) => eventRow(e)).filter(Boolean))));
+    remember(box, b.key, status !== "succeeded", () => box.append(el("div", "rows",
+      !b.single && stepTitle(n.goal) !== n.goal.trim() ? fullGoal(n.goal, b.key) : null, ...b.events.map((e) => eventRow(e)).filter(Boolean))));
     return [box];
   },
   live(b) {
@@ -701,7 +718,7 @@ function drawPanel({ task, nodes, events }) {
     const kids = nodes.filter((n) => n.parent_id === parent.id);
     for (const n of kids) {
       const status = n.status === "running" && !(task.status === "running") ? "paused" : n.status;
-      const b = el("button", "todo-item", statusIcon(status), el("span", "", n.goal));
+      const b = el("button", "todo-item", statusIcon(status), el("span", "", stepTitle(n.goal)));
       b.style.paddingLeft = 8 + (n.depth - 1) * 16 + "px";
       b.title = T(STATUS_WORD[status]) + ": " + n.goal;
       b.onclick = () => jump("n" + n.id);
@@ -712,7 +729,8 @@ function drawPanel({ task, nodes, events }) {
     const plan = events.findLast((e) => e.node_id === parent.id && (e.phase === "propose" || e.phase === "replan") && e.payload.subgoals.length);
     if (!open || !plan || parent.status !== "running") return;
     for (const g of plan.payload.subgoals.slice(kids.filter((n) => n.kind !== "repair" && n.created_at >= plan.ts).length)) {
-      const w = el("div", "todo-item waiting", statusIcon("todo"), el("span", "", g));
+      const w = el("div", "todo-item waiting", statusIcon("todo"), el("span", "", stepTitle(g)));
+      w.title = g;
       w.style.paddingLeft = 8 + parent.depth * 16 + "px";
       panel.append(w);
     }

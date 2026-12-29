@@ -27,8 +27,9 @@ from .checks import MAX_FILES, SKIP_DIRS, Snapshot
 
 MAX_TEXT = 200_000          # bytes; larger files are listed but not shown
 MAX_BASELINE = 20_000_000   # bytes of "before" text kept in memory for diffs
-PER_FILE = 6_000            # characters of diff shown per file
-TOTAL = 24_000              # characters of diffs in all
+PER_FILE = 12_000           # characters of diff shown per file
+TOTAL = 48_000              # characters of diffs in all, shared so that no file crowds out the others
+ON_REQUEST = 100_000        # characters of whole files, when Claude asks to read what was cut
 MAX_LISTED = 100
 
 # Named in the evidence, but their content is never sent to Claude or written to the log.
@@ -87,10 +88,10 @@ def collect(root: str | Path, before: Snapshot, after: Snapshot, texts: dict[str
         lines.append(f"(The folder has more than {MAX_FILES} files, so this list may be incomplete.)")
     lines.append(f"(Not looked at: {', '.join(sorted(SKIP_DIRS))}.)")
 
-    left, unshown = TOTAL, []
+    unshown, shown = [], []
     for p in added + modified:
         body = None if private(p) else read_text(Path(root, p))
-        if body is None or left <= 0:
+        if body is None:
             unshown.append(p)
             continue
         if p in before and p in texts:
@@ -98,14 +99,42 @@ def collect(root: str | Path, before: Snapshot, after: Snapshot, texts: dict[str
             head, body = f"--- diff of {p}", diff or "(only whitespace at line ends or the timestamp changed)"
         else:
             head = f"--- content of {p}"
-        cap = min(PER_FILE, left)
+        shown.append((head, body))
+    cap = _share([len(body) for _, body in shown])
+    for head, body in shown:
         if len(body) > cap:
             body = body[:cap] + f"\n[cut: {len(body) - cap} more characters]"
-        left -= len(body)
         lines += ["", head, body]
     if unshown:
-        lines += ["", "Content not shown (binary, private, too large, or out of space): " + ", ".join(unshown[:MAX_LISTED])]
+        lines += ["", "Content not shown (binary, private or too large): " + ", ".join(unshown[:MAX_LISTED])]
     return {"added": added, "modified": modified, "deleted": deleted, "text": "\n".join(lines)}
+
+
+def _share(sizes: list[int]) -> int:
+    """The most characters any one file may use so that all of them fit in TOTAL. What small files
+    leave over goes to the big ones."""
+    left = TOTAL
+    for i, size in enumerate(sorted(sizes)):
+        cap = left // (len(sizes) - i)
+        if size > cap:
+            return min(PER_FILE, cap)
+        left -= size
+    return PER_FILE
+
+
+def whole(root: str | Path, changed: list[str], wanted: list[str]) -> tuple[list[str], str]:
+    """The files Claude asked to read in full: (names, text). Only files this step changed, never private ones."""
+    names, lines, left = [], [], ON_REQUEST
+    for p in dict.fromkeys(w.strip().replace("\\", "/") for w in wanted):
+        body = read_text(Path(root, p)) if p in changed and not private(p) else None
+        if body is None or left <= 0:
+            continue
+        if len(body) > left:
+            body = body[:left] + f"\n[cut: {len(body) - left} more characters]"
+        left -= len(body)
+        names.append(p)
+        lines += ["", f"--- whole content of {p}", body]
+    return names, "\n".join(["Files you asked to see in full:", *lines]) if names else ""
 
 
 def decode(raw: bytes) -> str:

@@ -37,6 +37,7 @@ const ZH = {
   // what happened in a task
   "You answered": "你的回答", "Went with the suggested answers": "照建議的答案進行",
   "Resumed": "繼續執行", "Planned {n} step": "規劃了 {n} 個步驟", "Planned {n} steps": "規劃了 {n} 個步驟", "Planned the work": "規劃好做法",
+  "What this step should do": "這一步要做什麼", "Claude read whole files before judging": "Claude 先看完整檔案再判斷",
   "Steps:": "步驟：", "Instructions for {who}:": "給 {who} 的指示：", "Done when:": "完成條件：",
   "Sent to {who}": "交給 {who}", "Sent to {who} again": "再次交給 {who}", "Sent back to {who}": "退回給 {who} 修正", "the stand-in": "替身",
   "{who} replied": "{who} 回覆", "{who} hit an error": "{who} 發生錯誤",

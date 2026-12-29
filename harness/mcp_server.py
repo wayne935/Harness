@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -148,6 +149,29 @@ def _lesson(les: dict) -> dict:
     }
 
 
+def _title(goal: str) -> str:
+    """A step's short name: its \u3010title\u3011, or else its first line."""
+    m = re.match(r"\s*\u3010([^\u3011]{1,80})\u3011", goal)
+    return m[1] if m else _short(goal.strip().split("\n")[0], 80)
+
+
+def _progress(nodes: list[dict], events: list[dict]) -> dict:
+    """Progress over the plan's own steps, counting those not started yet. Parts of a step aren't counted."""
+    root = next((n for n in nodes if n["parent_id"] is None), None)
+    if root is None or root["kind"] != "split":
+        tops, todo = [root] if root else [], 0
+    else:
+        tops = [n for n in nodes if n["parent_id"] == root["id"]]
+        plan = next((e for e in reversed(events) if e["node_id"] == root["id"] and e["phase"] in ("propose", "replan")
+                     and e["payload"]["subgoals"]), None)
+        begun = sum(n["kind"] != "repair" and n["created_at"] >= plan["ts"] for n in tops) if plan else 0
+        todo = max(0, len(plan["payload"]["subgoals"]) - begun) if plan and root["status"] == "running" else 0
+    count = lambda status: sum(n["status"] == status for n in tops)  # noqa: E731
+    now = next((n for n in reversed(nodes) if n["status"] == "running" and n is not root), None)
+    return {"total": len(tops) + todo, "running": count("running"), "succeeded": count("succeeded"),
+            "failed": count("failed"), "not_started": todo, **({"now": _title(now["goal"])} if now else {})}
+
+
 def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
     task, nodes, events = data["task"], data["nodes"], data["events"]
     elapsed = (task.get("finished_at") or time.time()) - task["created_at"]
@@ -156,18 +180,13 @@ def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
     learned = next((e["payload"] for e in reversed(events) if e["phase"] == "update"), None)
     return {
         "task_id": task["id"],
-        "goal": task["goal"],
+        "goal": _short(task["goal"], 600),
         "status": task["status"],
         **({"questions": asked, "next": "Ask the user these questions, then call answer_questions."} if asked else {}),
         "result": _short(task.get("result") or "", 1500) or None,
         **({"cited_sources": cited} if (cited := tally(events)) else {}),
         "minutes": round(elapsed / 60, 1),
-        "steps": {
-            "total": len(nodes),
-            "running": sum(n["status"] == "running" for n in nodes),
-            "succeeded": sum(n["status"] == "succeeded" for n in nodes),
-            "failed": sum(n["status"] == "failed" for n in nodes),
-        },
+        "steps": _progress(nodes, events),
         "executor_runs": sum(e["phase"] == "probe_result" for e in events),
         "recent_events": [f"{e['actor']}/{e['phase']}: {_short(e['payload'], 200)}" for e in events[-recent:]],
         "learning": _short(learned, 600) if learned else ("pending" if task["status"] not in ("running", "paused", "waiting") else None),
