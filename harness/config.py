@@ -65,6 +65,8 @@ class Settings:
     check_sources: bool = True  # open the pages a research answer cites and check they say so
     verify_timeout: int = 600   # seconds one run of a task's verify command may take
 
+    restore_points: bool = True  # save the folder before a task changes it, so the task can be undone
+
     # Level 2 learning loop
     learn: bool = True          # reflect and update the playbook after each task
     recall_limit: int = 8       # max lessons shown to Claude per Propose
@@ -96,6 +98,7 @@ class Settings:
         ("claude_retries", "HARNESS_CLAUDE_RETRIES", "claude_retries", int),
         ("check_sources", "HARNESS_CHECK_SOURCES", "check_sources", _bool),
         ("verify_timeout", "HARNESS_VERIFY_TIMEOUT", "verify_timeout", int),
+        ("restore_points", "HARNESS_RESTORE_POINTS", "restore_points", _bool),
         ("learn", "HARNESS_LEARN", "learn", _bool),
         ("recall_limit", "HARNESS_RECALL_LIMIT", "recall_limit", int),
         ("agy_command", "AGY_BRIDGE_COMMAND", "agy_bridge_command", split_command),

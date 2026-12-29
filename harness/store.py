@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     finished_at REAL,
     options TEXT NOT NULL DEFAULT '{}',  -- JSON: verify command, mock executor
     pid INTEGER,                   -- the process running it, to notice when that is gone
-    resume_at REAL                 -- paused by a usage limit: when the dashboard carries on by itself
+    resume_at REAL,                -- paused by a usage limit: when the dashboard carries on by itself
+    undoing INTEGER                -- the process putting this task's folder back right now
 );
 -- What the working folder looked like when a step began, so a resumed step can still tell
 -- what changed. node_id '' is the whole task. Deleted when the task finishes.
@@ -167,8 +168,31 @@ def process_alive(pid: int) -> bool:
     return True
 
 
+class FolderBusy(ValueError):
+    """Another task is working in the folder."""
+
+
+def real(folder: str | Path) -> str:
+    """One spelling per folder: links resolved, and no upper or lower case on Windows."""
+    return os.path.normcase(os.path.realpath(folder))
+
+
+def overlap(a: str, b: str) -> bool:
+    """Do tasks in these two folders see the same files? True if one is the other or lies inside it,
+    unless it lies in a part the harness never looks at (practice folders in .harness, for example)."""
+    from .checks import SKIP_DIRS
+
+    a, b = sorted((real(a), real(b)), key=len)
+    if a == b:
+        return True
+    if not b.startswith(a.rstrip(os.sep) + os.sep):
+        return False
+    return not SKIP_DIRS & set(b[len(a):].split(os.sep))
+
+
 class Store:
     def __init__(self, path: Path | str = "harness.db"):
+        self.path = None if str(path) == ":memory:" else Path(path)
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         # WAL lets the dashboard read while a `harness run` in another process writes.
@@ -177,20 +201,66 @@ class Store:
         self.conn.executescript(SCHEMA)
         # columns added after the first version, for a harness.db from before
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}
-        for name, kind in (("options", "TEXT NOT NULL DEFAULT '{}'"), ("pid", "INTEGER"), ("resume_at", "REAL")):
+        for name, kind in (("options", "TEXT NOT NULL DEFAULT '{}'"), ("pid", "INTEGER"), ("resume_at", "REAL"), ("undoing", "INTEGER")):
             if name not in have:
                 self.conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
         self.conn.commit()
 
+    def close(self) -> None:
+        self.conn.close()
+
     # --- tasks -------------------------------------------------------------
     def create_task(self, goal: str, cwd: str | None, options: dict | None = None) -> str:
+        """Raises FolderBusy if another task is working in the folder."""
         tid = _id()
+        self._take_folder(cwd, tid)
         self.conn.execute(
             "INSERT INTO tasks (id, goal, cwd, status, created_at, options, pid) VALUES (?, ?, ?, 'running', ?, ?, ?)",
             (tid, goal, cwd, time.time(), json.dumps(options or {}, ensure_ascii=False), os.getpid()),
         )
         self.conn.commit()
         return tid
+
+    def folder_user(self, cwd: str | None, task_id: str | None = None) -> dict | None:
+        """The task (other than `task_id`) that is working in this folder now, if any."""
+        if not cwd:
+            return None
+        for r in self.conn.execute("SELECT id, goal, cwd, status, pid, undoing FROM tasks WHERE cwd IS NOT NULL AND id != ? "
+                                   "AND (status = 'running' OR undoing IS NOT NULL)", (task_id or "",)).fetchall():
+            alive = (r["status"] == "running" and (r["pid"] is None or process_alive(r["pid"]))) \
+                or (r["undoing"] is not None and process_alive(r["undoing"]))
+            if alive and overlap(cwd, r["cwd"]):
+                return dict(r)
+        return None
+
+    def _take_folder(self, cwd: str | None, task_id: str) -> None:
+        """Open a write transaction in which the folder is free, or raise FolderBusy. Looking and taking
+        happen in one transaction, so two windows can't both find it free."""
+        self.conn.commit()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            user = self.folder_user(cwd, task_id)
+        except BaseException:
+            self.conn.rollback()
+            raise
+        if user:
+            self.conn.rollback()
+            raise FolderBusy(f"Another task is working in this folder: {' '.join(user['goal'].split())[:80]} ({user['id']}). "
+                             "Wait for it to finish, stop it, or choose another folder.")
+
+    def hold_folder(self, task_id: str) -> None:
+        """Keep other tasks out of a task's folder while its changes are undone."""
+        self._take_folder(self.task(task_id)["cwd"], task_id)
+        cur = self.conn.execute("SELECT undoing, status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if cur["status"] == "running" or (cur["undoing"] is not None and process_alive(cur["undoing"])):
+            self.conn.rollback()
+            raise FolderBusy("This task's folder is being worked on right now.")
+        self.conn.execute("UPDATE tasks SET undoing = ? WHERE id = ?", (os.getpid(), task_id))
+        self.conn.commit()
+
+    def release_folder(self, task_id: str) -> None:
+        self.conn.execute("UPDATE tasks SET undoing = NULL WHERE id = ?", (task_id,))
+        self.conn.commit()
 
     def finish_task(self, task_id: str, status: str, result: str | None) -> None:
         self.conn.execute(
@@ -203,7 +273,14 @@ class Store:
 
     def claim_paused(self, task_id: str, force: bool = False, status: str = "paused") -> bool:
         """Mark a paused (or waiting) task as running again. False if it isn't (so two resumes can't both start).
-        `force` also takes over a task still marked running, left behind by a crash or a closed window."""
+        `force` also takes over a task still marked running, left behind by a crash or a closed window.
+        Raises FolderBusy if another task is working in its folder, or this one is being undone."""
+        row = self.conn.execute("SELECT cwd FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        self._take_folder(row["cwd"] if row else None, task_id)
+        undoing = self.conn.execute("SELECT undoing FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if undoing and undoing[0] is not None and process_alive(undoing[0]):
+            self.conn.rollback()
+            raise FolderBusy("This task's folder is being worked on right now.")
         cur = self.conn.execute(
             "UPDATE tasks SET status = 'running', result = NULL, finished_at = NULL, resume_at = NULL, pid = ? WHERE id = ? AND "
             + ("status IN ('paused', 'running')" if force else "status = ?"),

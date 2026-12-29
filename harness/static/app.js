@@ -164,6 +164,8 @@ function describe(e) {
   const p = e.payload;
   switch (e.phase) {
     case "task_start": case "task_end": return null;
+    case "restore_point": return p.ok ? null : { label: T("No restore point"), text: T("The folder couldn't be saved before the work began, so this task can't be undone.") + "\n" + p.why };
+    case "undo": case "redo": return { label: e.phase === "undo" ? T("Changes undone") : T("Changes brought back"), snip: N(p.files, "{n} file", "{n} files"), detail: undoList(p) };
     case "answers": return { label: p.assumed ? T("Went with the suggested answers") : T("You answered"),
       snip: comma(p.answers.map((a) => a.answer)), text: p.answers.map((a) => `${a.question}\n${a.answer}`).join("\n\n") };
     case "resume": return { label: T("Resumed") };
@@ -216,6 +218,13 @@ function describe(e) {
     case "auto_retire": return { label: T("Retired lessons that weren't helping"), text: p.lessons.join(", ") };
     default: return { label: e.phase, detail: JSON.stringify(p, null, 2) };
   }
+}
+
+/** What undo would do, or did, as lines of text. */
+function undoList(p) {
+  const part = (title, paths) => paths?.length ? title + "\n" + bullets(paths.slice(0, 40)) + (paths.length > 40 ? "\n" + T("and {n} more", { n: paths.length - 40 }) : "") : null;
+  return [part(T("Put back:"), p.write), part(T("Deleted:"), p.delete), part(T("Kept, because they changed since:"), p.kept),
+    part(T("Couldn't be put back, maybe open in another program:"), p.failed), part(T("Not covered, they are git repositories of their own:"), p.nested)].filter(Boolean).join("\n\n");
 }
 
 const VERDICTS = [["supported", "{n} supported"], ["unsupported", "{n} not supported"], ["unverified", "{n} not verified"]];
@@ -444,7 +453,7 @@ function activity(last) {
 function blocksOf({ task, nodes, events }) {
   const root = nodes.find((n) => !n.parent_id), byId = new Map(nodes.map((n) => [n.id, n])), blocks = [], steps = new Map();
   const end = events.findLastIndex((e) => e.phase === "task_end");
-  const last = events[events.length - 1];
+  const last = events[events.length - 1], pause = events.findLast((e) => e.phase === "paused");
   const loose = (e) => {
     const prev = blocks[blocks.length - 1];
     if (prev?.type === "rows") prev.events.push(e); else blocks.push({ key: "r" + e.id, type: "rows", events: [e] });
@@ -455,7 +464,7 @@ function blocksOf({ task, nodes, events }) {
     if (e.phase === "resume" && events[events.indexOf(e) - 1]?.phase === "answers") continue;  // answering is what started it
     if (!n || (n === root && n.kind === "split") || (n === root && ["recall", "propose", "answers"].includes(e.phase))) {
       if (n === root && e.phase === "propose") blocks.push({ key: "p" + e.id, type: "say", text: e.payload.approach });
-      if (describe(e) && !(task.status === "paused" && e === last)) loose(e);  // the pause gets its own box
+      if (describe(e) && !(task.status === "paused" && e === pause)) loose(e);  // the pause gets its own box
       continue;
     }
     if (!steps.has(n.id)) { const b = { key: "n" + n.id, type: "step", node: n, single: n === root, events: [], halted: task.status !== "running" }; steps.set(n.id, b); blocks.push(b); }
@@ -475,6 +484,8 @@ function blocksOf({ task, nodes, events }) {
     if (after.length) blocks.push({ key: "learned", type: "rows", events: after });
     if (learning()) blocks.push({ key: "learning", type: "learning" });
   }
+  if (["succeeded", "failed", "paused"].includes(task.status) && events.some((e) => e.phase === "restore_point" && e.payload.ok))
+    blocks.push({ key: "undo", type: "undo", undone: events.findLast((e) => e.phase === "undo" || e.phase === "redo")?.phase === "undo" });
   return blocks;
 }
 
@@ -561,6 +572,30 @@ const DRAW = {
     acts.append(err);
     return [el("div", "callout", el("h3", "", icon("pause", "st paused"), T("Paused")), el("p", "", fromServer(b.why)),
       el("p", "", b.at ? T("Carries on by itself at {time}, if this dashboard is running then. Finished steps are kept.", { time: when(b.at) }) : T("Finished steps are kept.")), acts)];
+  },
+  undo(b) {
+    const box = el("div", "undo"), id = cur.id, err = el("span", "err");
+    const ask = el("button", "link", icon("undo"), b.undone ? T("Bring the changes back") : T("Undo this task's changes"));
+    const call = (preview) => api(`/api/tasks/${id}/undo`, { redo: b.undone, preview });
+    const start = () => { err.textContent = ""; ask.disabled = false; box.replaceChildren(ask, err); };
+    ask.onclick = async () => {
+      ask.disabled = true; err.textContent = "";
+      let plan;
+      try { plan = await call(true); } catch (e) { err.textContent = problem(e); ask.disabled = false; return; }
+      const any = plan.write.length + plan.delete.length;
+      const go = el("button", "btn", b.undone ? T("Bring back") : T("Undo changes")), no = el("button", "link", any ? T("Cancel") : T("Close")), bad = el("span", "err");
+      no.onclick = () => { start(); ask.focus(); };
+      go.onclick = async () => {
+        go.disabled = no.disabled = true; bad.textContent = "";
+        try { await call(false); refresh(); } catch (e) { bad.textContent = problem(e); go.disabled = no.disabled = false; }
+      };
+      const list = undoList(plan);
+      box.replaceChildren(el("div", "callout", el("h3", "", b.undone ? T("Bring this task's changes back?") : T("Put the folder back to how it was before this task?")),
+        any ? null : el("p", "", T("There is nothing to put back.")), list ? el("pre", "", list) : null, el("div", "acts", any ? go : null, no, bad)));
+      (any ? go : no).focus();
+    };
+    start();
+    return [box];
   },
   result(b) {
     const out = [];

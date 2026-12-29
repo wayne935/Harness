@@ -203,6 +203,9 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .err { color: var(--bad); font-size: 13px; }
 .verdict { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 .after { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -8px 0 0 -8px; }
+.undo { margin-left: -8px; }
+.undo .callout { margin-left: 8px; }
+.undo .callout .acts .link { margin: 0; }
 .after span { color: var(--muted); font-size: 13px; padding: 4px 8px; }
 
 /* --- overview beside a task --- */

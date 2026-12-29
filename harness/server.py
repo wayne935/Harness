@@ -29,12 +29,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import checks as checklib
-from . import learning, practice
+from . import learning, practice, restore
 from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, MockExecutor
 from .loop import CannotResume, Harness, claim, pause, pause_orphans, submit_answers
 from .orchestrator import Orchestrator, make_orchestrator
-from .store import Store
+from .store import FolderBusy, Store
 
 STATIC = Path(__file__).with_name("static")
 # Types are spelled out because on Windows Python takes them from the registry, which can say
@@ -89,6 +89,12 @@ class AutoResume(BaseModel):
 
 class Answers(BaseModel):
     answers: list[str] | None = Field(None, description="One per question, in order. Blank or missing: the suggested answer")
+
+
+class Undo(BaseModel):
+    redo: bool = Field(False, description="Bring undone changes back")
+    preview: bool = Field(False, description="Only say what would happen")
+
 
 RESUME_POLL = 20  # seconds between looks for tasks whose usage limit is over
 
@@ -277,9 +283,12 @@ def create_app(
         if verify and not cwd:
             raise HTTPException(400, "A verify command needs a working folder to run in")
 
-        task_id = store.create_task(goal, cwd, {k: v for k, v in (
-            ("verify", verify), ("mock", body.mock), ("questions", body.questions if body.questions != "off" else ""),
-            ("auto_resume", body.auto_resume)) if v})
+        try:
+            task_id = store.create_task(goal, cwd, {k: v for k, v in (
+                ("verify", verify), ("mock", body.mock), ("questions", body.questions if body.questions != "off" else ""),
+                ("auto_resume", body.auto_resume)) if v})
+        except FolderBusy as e:
+            raise HTTPException(409, str(e))
         launch(task_id, body.mock, lambda h: h.run_task(goal, cwd, task_id=task_id))
         return {"task_id": task_id}
 
@@ -320,6 +329,8 @@ def create_app(
         while True:
             try:
                 for tid in store.due(time.time()):
+                    if store.folder_user(store.task(tid)["cwd"], tid):
+                        continue  # another task is in its folder: look again later
                     try:
                         carry_on(tid)
                     except HTTPException:  # its folder is gone, say: the person has to look at it
@@ -361,6 +372,25 @@ def create_app(
             raise HTTPException(409, "This task runs in another window. Press Ctrl+C there to stop it.")
         await _cancel(t)
         return {"task_id": task_id, "status": store.task(task_id)["status"]}
+
+    @app.post("/api/tasks/{task_id}/undo")
+    async def undo_task(task_id: str, body: Undo, request: Request):
+        """Put the task's folder back to how it was before, or bring its changes back."""
+        _guard_local(request)
+        if store.path is None:
+            raise HTTPException(409, "This task has no restore point.")
+
+        def work():  # may take seconds in a big folder, so off this thread and with its own connection
+            own = Store(store.path)
+            try:
+                return restore.undo(own, task_id, body.redo, body.preview)
+            finally:
+                own.close()
+
+        try:
+            return await asyncio.to_thread(work)
+        except restore.RestoreError as e:
+            raise HTTPException(409, str(e))
 
     @app.post("/api/practice/stop")
     async def stop_round(request: Request):
