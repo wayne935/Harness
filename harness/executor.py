@@ -29,7 +29,11 @@ class Executor(Protocol):
     async def follow_up(self, session_id: str, question: str, cwd: str | None) -> ExecResult: ...
 
 
-_SESSION_RE = re.compile(r"session[_ ]?id[\"'\s:=]+([A-Za-z0-9_\-]+)", re.IGNORECASE)
+# The last line agy-bridge adds: "[agy-bridge] model: X | session: <id> (use follow_up to continue)".
+# Only that line counts: the text above it is Antigravity's own and may well talk about session ids.
+_SESSION_RE = re.compile(r"^\[agy-bridge\].*\bsession: (\S+) \(use follow_up", re.MULTILINE)
+
+BRIDGE_GRACE = 60  # seconds the bridge gets on top, so that it ends a slow run itself before we stop listening
 
 
 def _parse_tool_result(result) -> ExecResult:
@@ -44,9 +48,9 @@ def _parse_tool_result(result) -> ExecResult:
         if not output:
             output = json.dumps(structured, ensure_ascii=False)
     if not session_id:
-        m = _SESSION_RE.search(output)
-        if m:
-            session_id = m.group(1)
+        found = _SESSION_RE.findall(output)
+        if found:
+            session_id = found[-1]
     return ExecResult(output=output, session_id=session_id, is_error=bool(getattr(result, "is_error", getattr(result, "isError", False))))
 
 
@@ -66,7 +70,9 @@ class AgyBridgeExecutor:
                 "AGY_BRIDGE_COMMAND is not set. Point it at the command that starts "
                 "your agy-bridge MCP server, e.g. AGY_BRIDGE_COMMAND='node /path/to/agy-bridge/index.js'"
             )
-        self.params = StdioServerParameters(command=command[0], args=command[1:])
+        self.params = StdioServerParameters(command=command[0], args=command[1:],
+                                            # the bridge has its own limit (10 minutes unless told otherwise)
+                                            env={"AGY_TIMEOUT": str(max(1, int(timeout_s)))})
         self.model = model
         self.timeout_s = timeout_s  # agy runs can take many minutes
         self._stack: AsyncExitStack | None = None
@@ -88,7 +94,7 @@ class AgyBridgeExecutor:
         if self.model:
             args["model"] = self.model
         try:
-            result = await self.session.call_tool(tool, args, read_timeout_seconds=self.timeout_s)
+            result = await self.session.call_tool(tool, args, read_timeout_seconds=self.timeout_s + BRIDGE_GRACE)
         except Exception as e:  # transport or server error: report it, don't crash the run
             return ExecResult(output=f"{type(e).__name__}: {e}", is_error=True)
         return _parse_tool_result(result)
