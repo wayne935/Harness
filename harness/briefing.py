@@ -3,7 +3,7 @@
 Claude has no tools and remembers nothing between calls, and Antigravity starts every step in a
 new session. What they know is what the harness hands them:
 
-  - overview():  the files in the working folder and its own rules, for Claude's plans
+  - overview():  the files in the working folder, its rules, goals and trade-offs, for Claude's plans
   - handover():  what earlier steps found and which files they touched, for the next plan
   - criteria():  what the work will be judged by, for Antigravity
 """
@@ -11,14 +11,16 @@ new session. What they know is what the harness hands them:
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from .checks import MAX_FILES, snapshot
-from .evidence import private, read_text
+from .evidence import MAX_TEXT, private, read_text
 from .store import Store
 
 MAX_LISTED = 200          # files named in an overview
-RULES = 6_000             # characters of each rules file
+RULES = 20_000            # characters of each rules file; the user is told when one is longer
+GOALS = 10_000            # ...and of each document on goals and trade-offs
 README = 3_000
 RESULT = 2_000            # characters of one earlier step's result
 REPORT = 4_000            # ...and of Antigravity's own report on it
@@ -27,6 +29,23 @@ FILES = 30                # changed files named per earlier step
 
 # Antigravity loads the first four by itself; Claude only knows them if we show them.
 RULE_FILES = ("AGENTS.md", "GEMINI.md", ".agents/AGENTS.md", ".agents/GEMINI.md", "CLAUDE.md")
+# What the project is for, and how to choose when two ways would do. Looked for in docs/ and at the top.
+GOAL_FILES = tuple(f"{d}{n}.md" for n in ("project-goals", "goals", "design-principles", "principles", "decisions") for d in ("docs/", ""))
+_WHAT = {"rules": "Project rules the work must follow", "readme": "About the project",
+         "goals": "The project's goals and trade-offs. Let them decide between ways that would both work"}
+
+
+@dataclass
+class Document:
+    path: str
+    kind: str    # rules | goals | readme
+    text: str    # empty if the file is too big to read
+    size: int    # characters, or bytes if it is too big to read
+    limit: int
+
+    @property
+    def cut(self) -> bool:
+        return self.size > min(self.limit, len(self.text))
 
 
 def clip(text: str, limit: int) -> str:
@@ -36,8 +55,46 @@ def clip(text: str, limit: int) -> str:
     return f"{text[: limit // 2]}\n[... {len(text) - limit} characters left out ...]\n{text[-(limit - limit // 2):]}"
 
 
-def overview(cwd: str | Path | None) -> str:
-    """The working folder as Claude should know it before planning. Empty without a folder."""
+def documents(cwd: str | Path, snap: dict | None = None) -> list[Document]:
+    """The project's own words about itself: rules, goals and README, each text once."""
+    names = {p.lower(): p for p in (snapshot(cwd) if snap is None else snap)}
+    out: list[Document] = []
+    for kind, wanted, limit in [("rules", r, RULES) for r in RULE_FILES] + [("goals", g, GOALS) for g in GOAL_FILES] \
+            + [("readme", "README.md", README)]:
+        p = names.get(wanted.lower())
+        if not p or private(p):
+            continue
+        body = read_text(Path(cwd, p))
+        if body is None and (size := _too_big(Path(cwd, p))):
+            out.append(Document(p, kind, "", size, limit))
+        elif body and body.strip() and body.strip() not in [d.text for d in out]:  # often the same rules under two names
+            out.append(Document(p, kind, body.strip(), len(body.strip()), limit))
+    return out
+
+
+def _too_big(path: Path) -> int:
+    try:
+        size = 0 if path.is_symlink() else path.stat().st_size
+    except OSError:
+        return 0
+    return size if size > MAX_TEXT else 0
+
+
+def reading(docs: list[Document]) -> list[dict]:
+    """The `briefing` event: which documents Claude was shown, and how much of each. A README is only an introduction,
+    so shortening one is normal and not worth a warning."""
+    return [{"path": d.path, "kind": d.kind, "size": d.size, "shown": min(d.limit, len(d.text)), "cut": d.cut}
+            for d in docs if d.kind != "readme"]
+
+
+def cut_files(events: list[dict]) -> list[dict]:
+    """Rules and goals Claude saw only a part of in this task."""
+    return [f for e in events if e["phase"] == "briefing" for f in e["payload"]["files"] if f["cut"]]
+
+
+def overview(cwd: str | Path | None, seen: list[Document] | None = None) -> str:
+    """The working folder as Claude should know it before planning. Empty without a folder.
+    The documents it shows are added to `seen`."""
     if not cwd:
         return ""
     snap = snapshot(cwd)
@@ -51,16 +108,14 @@ def overview(cwd: str | Path | None) -> str:
     rest = Counter(p.split("/")[0] + "/" if "/" in p else "(top level)" for p in files[MAX_LISTED:])
     if rest:
         lines.append("- not listed: " + ", ".join(f"{n} more in {d}" for d, n in rest.most_common(20)))
-    names = {p.lower(): p for p in files}
-    shown: list[str] = []
-    for wanted, limit in [(r, RULES) for r in RULE_FILES] + [("README.md", README)]:
-        p = names.get(wanted.lower())
-        body = (read_text(Path(cwd, p)) or "").strip() if p and not private(p) else ""
-        if not body or body in shown:  # projects often keep the same rules under two names
-            continue
-        shown.append(body)
-        what = "About the project" if wanted == "README.md" else "Project rules the work must follow"
-        lines += ["", f"{what}, from {p}:", clip(body, limit)]
+    docs = documents(cwd, snap)
+    if seen is not None:
+        seen += docs
+    for d in docs:
+        lines += ["", f"{_WHAT[d.kind]}, from {d.path}:"]
+        if d.cut and d.kind != "readme":
+            lines.append("(You see only a part of this file. Have the executor read all of it before it starts.)")
+        lines.append(clip(d.text, d.limit) if d.text else "(too large to show)")
     return "\n".join(lines)
 
 

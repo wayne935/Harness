@@ -65,6 +65,7 @@ class Settings:
     check_sources: bool = True  # open the pages a research answer cites and check they say so
     verify_timeout: int = 600   # seconds one run of a task's verify command may take
 
+    tryout: bool = True         # before a task counts as done, use the result like its user would (see tryout.py)
     direct_first: bool = True   # small tasks with a verify command go straight to Antigravity (see loop.py)
     restore_points: bool = True  # save the folder before a task changes it, so the task can be undone
 
@@ -99,6 +100,7 @@ class Settings:
         ("claude_retries", "HARNESS_CLAUDE_RETRIES", "claude_retries", int),
         ("check_sources", "HARNESS_CHECK_SOURCES", "check_sources", _bool),
         ("verify_timeout", "HARNESS_VERIFY_TIMEOUT", "verify_timeout", int),
+        ("tryout", "HARNESS_TRYOUT", "tryout", _bool),
         ("direct_first", "HARNESS_DIRECT_FIRST", "direct_first", _bool),
         ("restore_points", "HARNESS_RESTORE_POINTS", "restore_points", _bool),
         ("learn", "HARNESS_LEARN", "learn", _bool),

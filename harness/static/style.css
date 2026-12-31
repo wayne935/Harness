@@ -207,6 +207,21 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .claims a { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .claims a:hover { color: var(--ink); }
 
+.sources > .tryout { border-top: 1px solid var(--line); padding: 12px 14px; }
+.tryout { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); font-size: 13.5px; }
+.tryout p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tryout .why { color: var(--muted); }
+.tryout ol, .tryout ul { margin: 0; padding-left: 1.6em; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.tryout ul { gap: 4px; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tryout b { font-weight: 600; }
+.proof { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 7px; }
+.proof .image { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; display: block; }
+.proof .image:hover { border-color: var(--muted); }
+.proof img { display: block; width: auto; height: auto; max-width: min(300px, 70vw); max-height: 200px; }
+.proof .text { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; text-decoration: none; }
+.proof .text:hover { background: var(--hover); }
+.proof .text .i { width: 14px; height: 14px; }
+
 .live { display: flex; align-items: center; gap: 10px; color: var(--soft); min-height: 24px; }
 .live time, .live .hint { color: var(--muted); font-size: 13px; }
 .stale { color: var(--muted); font-size: 13px; margin-top: -8px; }

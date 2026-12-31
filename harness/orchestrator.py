@@ -7,6 +7,7 @@ Each phase is one Claude call that returns a validated Pydantic object
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from .config import Settings
 from .evidence import NEW_GROUP, kill_tree
+from .limits import NO_RETRY
 
 
 # --- what Claude returns for each phase --------------------------------------
@@ -71,6 +73,15 @@ class SourceClaim(BaseModel):
 
 class SourcedCheck(Check):
     claims: list[SourceClaim] = Field(description="The important statements judged against the page each one cites.")
+
+
+class UseCheck(BaseModel):
+    outcome: Literal["works", "problems", "not_shown"] = Field(
+        description="'works': the evidence shows the product doing what was asked. 'problems': it shows something asked "
+        "for that is missing, broken or unusable. 'not_shown': the evidence doesn't show the main things being used.")
+    summary: str = Field(description="What was tried and what it showed, in two or three sentences.")
+    problems: str = Field(description="For 'problems': each one, with how to repeat it, for the executor to fix. For "
+                          "'not_shown': what the tester should do or save. Else empty.")
 
 
 class Composition(BaseModel):
@@ -158,6 +169,7 @@ class Orchestrator(Protocol):
                     sources: str = "") -> Check: ...
     async def replan(self, goal: str, approach: str, children: list[tuple[str, str, bool]], problem: str,
                      remaining: list[str], max_subtasks: int, can_replace: bool) -> Replan: ...
+    async def judge_use(self, goal: str, report: str, images: list[Path], altered: list[str]) -> UseCheck: ...
     async def compose(self, goal: str, children: list[tuple[str, str, bool]]) -> Composition: ...
     async def reflect(self, trace: str, lessons: str) -> Reflection: ...
 
@@ -186,7 +198,7 @@ class ClaudeOrchestrator:
         self.s = settings
         self.client = client or anthropic.AsyncAnthropic()
 
-    async def _ask(self, prompt: str, schema: type[BaseModel]):
+    async def _ask(self, prompt: str, schema: type[BaseModel], images: list[Path] = ()):
         response = await self.client.beta.messages.parse(
             model=self.s.model,
             max_tokens=16000,
@@ -195,7 +207,7 @@ class ClaudeOrchestrator:
             output_config={"effort": self.s.effort},
             output_format=schema,
             system=SYSTEM,
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "user", "content": _content(prompt, images) if images else prompt}],
         )
         if response.stop_reason == "refusal":
             raise RuntimeError(f"Claude declined this step: {response.stop_details}")
@@ -262,6 +274,32 @@ class ClaudeOrchestrator:
             )
         return await self._ask(prompt, SourcedCheck if sources else Check)
 
+    async def judge_use(self, goal, report, images, altered) -> UseCheck:
+        """Look at what the tester left after using the finished product."""
+        pictures = ", ".join(p.name for p in images)
+        prompt = (
+            f"GOAL:\n{goal}\n\n"
+            "The work passed its checks. Then a separate tester, who didn't write it, opened the result and used it the way "
+            f"its user would.\n\nTHE TESTER'S REPORT AND SAVED OUTPUT:\n{report}\n\n"
+            + (f"SCREENSHOTS, attached in this order: {pictures}\n\n" if images else "No screenshot could be attached.\n\n")
+            + (f"The tester changed these project files, and they couldn't be put back: {', '.join(altered[:30])}\n\n" if altered else "")
+            + "Judge whether the product does what the goal asks. The report is a claim: look at the screenshots and output "
+            "yourself, and where they disagree with it, believe them.\n"
+            "- problems: only what the evidence shows or the steps would repeat, and only what the goal asks for or what "
+            "would stop its user. Leave out taste and extra wishes.\n"
+            "- not_shown: the evidence doesn't show the main things in use, for example only a start page, test results or code.\n"
+            "- works: otherwise. Name in the summary what was not tried."
+        )
+        if images:
+            try:
+                return await self._ask(prompt, UseCheck, images)
+            except Exception as e:
+                if NO_RETRY.search(str(e)):
+                    raise
+                # most likely a picture it can't take; the report and the output can still be judged
+                prompt += "\n\n(The screenshots couldn't be attached after all. Don't count them as seen.)"
+        return await self._ask(prompt, UseCheck)
+
     async def compose(self, goal, children) -> Composition:
         parts = "\n\n".join(
             f"### Sub-goal {i + 1} ({'passed' if ok else 'FAILED'}): {g}\n{r}"
@@ -324,6 +362,16 @@ class ClaudeOrchestrator:
         return await self._ask(prompt, Grade)
 
 
+def _content(prompt: str, images: list[Path]) -> list[dict]:
+    """A message with pictures, each after its name."""
+    out: list[dict] = [{"type": "text", "text": prompt}]
+    for p in images:
+        kind = "image/png" if p.suffix == ".png" else "image/jpeg"
+        out += [{"type": "text", "text": p.name},
+                {"type": "image", "source": {"type": "base64", "media_type": kind, "data": base64.b64encode(p.read_bytes()).decode()}}]
+    return out
+
+
 def find_claude(settings: Settings) -> list[str]:
     """The command that starts the Claude Code CLI."""
     exe = shutil.which(settings.claude_command[0])
@@ -335,13 +383,18 @@ def find_claude(settings: Settings) -> list[str]:
     return [exe, *settings.claude_command[1:]]
 
 
-async def call_claude(cmd: list[str], args: list[str], prompt: str, cwd: str | Path, timeout: float) -> dict:
-    """One `claude -p` run with the prompt on stdin. Returns its JSON result; raises RuntimeError with Claude's words if it failed."""
+async def call_claude(cmd: list[str], args: list[str], prompt: str, cwd: str | Path, timeout: float,
+                      images: list[Path] = ()) -> dict:
+    """One `claude -p` run with the prompt (and pictures) on stdin. Returns its JSON result; raises RuntimeError with Claude's words if it failed."""
     env = dict(os.environ)
     # An API key in the environment would make Claude Code bill the API instead of the subscription.
     env.pop("ANTHROPIC_API_KEY", None)
+    form = ["--output-format", "json"]
+    if images:  # Claude Code only takes pictures as a stream of messages, and then answers with one too
+        form = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        prompt = json.dumps({"type": "user", "message": {"role": "user", "content": _content(prompt, images)}}) + "\n"
     proc = await asyncio.create_subprocess_exec(
-        *cmd, "-p", "--output-format", "json", *args, cwd=cwd, env=env,
+        *cmd, "-p", *form, *args, cwd=cwd, env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **NEW_GROUP,
     )
     try:
@@ -353,6 +406,8 @@ async def call_claude(cmd: list[str], args: list[str], prompt: str, cwd: str | P
         await kill_tree(proc)
         raise
     text = out.decode("utf-8", "replace").strip()
+    if images:  # the last line is the result, in the same form as without pictures
+        text = text.rsplit("\n", 1)[-1]
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -384,7 +439,7 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
         self.system_file = self.workdir / "system.md"
         self.system_file.write_text(SYSTEM, encoding="utf-8")
 
-    async def _ask(self, prompt: str, schema: type[BaseModel]):
+    async def _ask(self, prompt: str, schema: type[BaseModel], images: list[Path] = ()):
         args = [
             "--json-schema", json.dumps(schema.model_json_schema(), separators=(",", ":")),
             "--system-prompt-file", str(self.system_file),
@@ -394,7 +449,7 @@ class ClaudeCodeOrchestrator(ClaudeOrchestrator):
             "--model", self.s.model,
             "--effort", self.s.effort,
         ]
-        data = await call_claude(self.cmd, args, prompt, self.workdir, self.s.claude_timeout)
+        data = await call_claude(self.cmd, args, prompt, self.workdir, self.s.claude_timeout, images)
         payload = data.get("structured_output")
         if payload is None:  # older CLI: fall back to the text answer
             try:

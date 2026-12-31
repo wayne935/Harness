@@ -99,6 +99,8 @@ function titleOf(goal) {
 }
 /** A step's short name: its 【title】, or else its first line. The whole text is shown inside the step. */
 function stepTitle(goal) {
+  const fix = goal.match(/^Repair round (\d+): /);
+  if (fix) return T("Repair round {n}", { n: fix[1] });
   const m = goal.match(/^\s*【([^】]{1,80})】/);
   return m ? m[1] : oneLine(goal.trim().split("\n")[0], 90);
 }
@@ -174,7 +176,7 @@ function worker() {
 function wayOf(c) {
   const route = c.task.options.route || {}, find = (phase) => c.events.findLast((e) => e.phase === phase)?.payload;
   const direct = route.way === "direct", took = direct && find("takeover"), review = direct && !took && find("review");
-  return { why: route.why, direct, took, review, solo: direct && !took && !review?.needed };
+  return { why: route.why, direct, took, review, solo: direct && !took && !review?.needed && !find("repair") };
 }
 /** Did one of them do the whole task, with nobody planning or checking? */
 const alone = (o) => !o.mock && (o.who === "claude" || o.who === "antigravity");
@@ -207,6 +209,16 @@ function describe(e) {
       snip: p.command, detail: `$ ${p.command}\n${p.output}${p.exit == null ? "" : `\n[exit ${p.exit}]`}` };
     case "review": return p.needed ? { label: T("Asked Claude to check"), text: reviewWhy(p) } : { label: T("Accepted without Claude"), text: reviewWhy(p) };
     case "takeover": return { label: T("Claude took over"), bad: true, text: tookWhy(p), detail: p.problem };
+    case "briefing": {
+      const cut = p.files.filter((f) => f.cut);
+      return cut.length ? { label: T("Claude saw only part of a file"), bad: true, snip: cut.map((f) => f.path).join(", "), text: cutText(cut) }
+        : { label: T("Claude read the project's rules and goals"), snip: p.files.map((f) => f.path).join(", ") };
+    }
+    case "tryout_send": return { label: T("Having the result tried out"), snip: T("in a new conversation that didn't do the work"), detail: p.prompt };
+    case "tryout_result": return null;
+    case "tryout_error": return { label: T("Trying out the result hit an error"), bad: true, text: p.error };
+    case "tryout": return p.outcome === "skipped" ? { label: T("Not tried out"), text: p.why === "documents" ? T("Only documents changed, so there is nothing to open and use.") : T("No file changed, so there is nothing to open and use.") }
+      : { label: T(TRIED[p.outcome]), bad: p.outcome !== "works", snip: p.outcome === "not_tried" ? p.why : p.summary || p.steps.map((s) => s.did).join(" "), tryout: p };
     case "show_files": return { label: T("Claude read whole files before judging"), snip: p.files.join(", ") };
     case "gate": {
       const fails = p.results.filter((r) => !r.passed);
@@ -224,7 +236,7 @@ function describe(e) {
       text: p.passed ? p.result : p.gaps || p.result, detail: p.passed || !p.gaps ? null : p.result };
     case "replan": return { label: { continue: T("Carried on after a problem"), replace: T("Changed the plan"), stop: T("Gave up on this part") }[p.action], bad: p.action === "stop",
       text: p.reason, detail: (p.subgoals.length ? T("New steps:") + "\n" + numbered(p.subgoals) + "\n\n" : "") + T("Because:") + "\n" + p.problem };
-    case "repair": return { label: T("Final checks found problems, repairing"), bad: true, detail: p.problem, snip: p.problem };
+    case "repair": return { label: T("Final checks found problems, repairing"), bad: true, detail: p.problem, snip: p.problem.replace(/^Somebody opened the result[^\n]*\n/, "") };
     case "retry": return { label: T("Claude didn't answer, trying again"), bad: true, text: p.error };
     case "paused": return { label: T("Paused"), bad: true, text: fromServer(p.error) };
     case "error": return { label: T("Error"), bad: true, text: p.error };
@@ -245,6 +257,35 @@ function describe(e) {
     case "auto_retire": return { label: T("Retired lessons that weren't helping"), text: p.lessons.join(", ") };
     default: return { label: e.phase, detail: JSON.stringify(p, null, 2) };
   }
+}
+
+const TRIED = { works: "Tried it out: works", problems: "Tried it out: problems found", not_tried: "Nobody could try it out" };
+const cutText = (cut) => cut.map((f) => f.shown ? T("{path} has {size} characters and Claude sees {shown} of them, the start and the end.", { path: f.path, size: f.size.toLocaleString(), shown: f.shown.toLocaleString() })
+  : T("{path} is too big, so Claude sees none of it.", { path: f.path })).join("\n") + "\n" + T("Shorten it, or move what isn't a rule to another file.");
+/** What the tester did, with the screenshots and output it left. */
+function tryoutView(p) {
+  const box = el("div", "tryout"), url = (name) => `/api/tasks/${cur.id}/evidence/${p.folder}/${name}`;
+  if (p.outcome === "not_tried") box.append(el("p", "", p.why));
+  if (p.summary) box.append(el("p", "", p.summary));
+  const list = el("ol");
+  for (const s of p.steps) {
+    const proof = el("div", "proof");
+    for (const name of s.evidence) {
+      const f = p.files[name], a = el("a", f.kind);
+      a.href = url(name); a.target = "_blank"; a.rel = "noreferrer"; a.title = f.name;
+      if (f.kind === "image") { const img = el("img"); img.src = url(name); img.alt = s.saw || f.name; img.loading = "lazy"; a.append(img); }
+      else a.append(icon("copy"), f.name);
+      proof.append(a);
+    }
+    list.append(el("li", "", el("p", "", s.did), s.saw ? el("p", "why", s.saw) : null, s.evidence.length ? proof : null));
+  }
+  if (p.steps.length) box.append(list);
+  const part = (title, xs) => { if (xs.length) box.append(el("div", "", el("b", "", title), el("ul", "", ...xs.map((x) => el("li", "", x))))); };
+  part(T("Problems:"), p.problems.map((x) => x.what + (x.repeat ? "\n" + x.repeat : "")));
+  part(T("Not verified:"), p.not_tried);
+  part(T("Changed while trying it out, and couldn't be put back:"), p.altered.slice(0, 20));
+  if (p.by === "tester") box.append(el("p", "why", T("The one who tried it out decided this. Claude didn't look at the evidence.")));
+  return box;
 }
 
 /** Why the harness did, or didn't, ask Claude to look at work that passed the verify command. */
@@ -275,7 +316,7 @@ function judge({ options }, w) {
   if (alone(options)) return options.verify ? T("The verify command") : T("Nobody");
   return w.solo ? T("The verify command, not Claude") : options.verify ? T("Claude and the verify command") : "Claude";
 }
-const WHAT = { propose: "planning {n}", check: "checking {n}", replan: "changing the plan {n}", compose: "putting together {n}", reflect: "lessons {n}", grade: "grading {n}" };
+const WHAT = { propose: "planning {n}", check: "checking {n}", replan: "changing the plan {n}", compose: "putting together {n}", reflect: "lessons {n}", grade: "grading {n}", judge_use: "looking at the evidence {n}" };
 const times = (n) => N(n, "{n} time", "{n} times");
 
 /** What undo would do, or did, as lines of text. */
@@ -310,12 +351,13 @@ function eventRow(e, said) {
   const t = el("time", "", clock(e.ts));
   t.title = new Date(e.ts * 1000).toLocaleString(locale());
   const head = [dot, el("span", "label", d.label), el("span", "snip", oneLine(d.snip ?? d.text)), t];
-  if (!d.text && !d.detail && !d.diff && !d.claims) return el("div", "row flat" + (d.bad ? " bad" : ""), ...head);
+  if (!d.text && !d.detail && !d.diff && !d.claims && !d.tryout) return el("div", "row flat" + (d.bad ? " bad" : ""), ...head);
   const row = el("details", "row" + (d.bad ? " bad" : ""), el("summary", "", ...head, icon("chevron", "chev")));
   remember(row, "e" + e.id, false, () => {
     const body = el("div", "body");
     if (d.text) body.append(el("p", "", d.text));
     if (d.claims) body.append(claimList(d.claims));
+    if (d.tryout) body.append(tryoutView(d.tryout));
     if (d.diff) body.append(diffBlock(d.diff));
     if (d.detail && d.detail !== d.text) body.append(el("pre", "", d.detail));
     row.append(body);
@@ -512,6 +554,8 @@ function activity(last) {
     case "review": return p.needed ? ["claude", T("Claude is checking the work")] : [id, T("Finishing up")];
     case "retry": return ["claude", T("Claude didn't answer, trying again shortly")];
     case "compose": return ["claude", T("Finishing up")];
+    case "tryout_send": case "tryout_error": return [id, T("{who} is trying out the result", { who })];
+    case "tryout_result": return solo ? [id, T("Finishing up")] : ["claude", T("Claude is looking at the evidence")];
     case "repair": return [id, T("Repairing what the final checks found")];
     default: return solo ? [id, T("Handing over to {who}", { who })] : ["claude", T("Claude is planning")];
   }
@@ -550,7 +594,7 @@ function blocksOf(c) {
   // each step's last look at its sources is what the result rests on
   const claims = [...new Map(events.filter((e) => e.phase === "sources").map((e) => [e.node_id, e.payload.claims])).values()].flat();
   if (task.status === "succeeded" || task.status === "failed")
-    blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at, claims,
+    blocks.push({ key: "result", type: "result", ok: task.status === "succeeded", text: task.result, cwd: task.cwd, took: task.finished_at - task.created_at, claims, tried: events.findLast((e) => e.phase === "tryout" && e.payload.outcome !== "skipped")?.payload,
       used: c.usage, solo: way.solo, unchecked: !!events.findLast((e) => e.phase === "check")?.payload.unchecked });
   if (end >= 0) {
     const after = events.slice(end + 1).filter(describe);
@@ -696,8 +740,16 @@ const DRAW = {
       remember(box, "sources", false, () => box.append(claimList(b.claims)));
       out.push(box);
     }
+    if (b.tried) {
+      const p = b.tried, bad = p.outcome !== "works", shots = Object.values(p.files).filter((f) => f.kind === "image").length;
+      const box = el("details", "sources", el("summary", "", bad ? icon(p.outcome === "problems" ? "x" : "ask", p.outcome === "problems" ? "st bad" : "st paused") : icon("check", "st ok"), el("span", "", T(TRIED[p.outcome])),
+        el("span", "snip", bad && p.why ? oneLine(p.why) : comma([shots && N(shots, "{n} screenshot", "{n} screenshots"), p.not_tried.length && N(p.not_tried.length, "{n} thing not verified", "{n} things not verified")].filter(Boolean))), icon("chevron", "chev")));
+      remember(box, "tried", false, () => box.append(tryoutView(p)));
+      out.push(box);
+    }
     if (b.ok && b.unchecked) out.push(el("p", "unchecked", T("{who} did this alone, so nobody else checked it. For a second look, add a verify command or give the task to both.", worker())));
-    if (b.ok && b.solo) out.push(el("p", "unchecked", T("Your verify command accepted this and Claude didn't look at it, so anything the tests don't cover is unchecked.")));
+    if (b.ok && b.solo) out.push(el("p", "unchecked", b.tried?.outcome === "works" ? T("Your verify command accepted this and a separate conversation tried it out. Claude didn't look at it.")
+      : T("Your verify command accepted this and Claude didn't look at it, so anything the tests don't cover is unchecked.")));
     const after = el("div", "after", copy);
     if (b.cwd) {
       const again = el("button", "link", icon("folder"), T("New task in this folder"));
@@ -1013,7 +1065,15 @@ function fields() {
   }
   $("#b-cwd").title = folder || T("The folder the team works in");
 }
-function useFolder(path) { folder = path; $("#formerr").textContent = ""; fields(); }
+function useFolder(path) {
+  folder = path; $("#formerr").textContent = ""; fields();
+  const note = $("#rules-note");
+  note.hidden = true;
+  if (path) api("/api/rules?path=" + encodeURIComponent(path)).then(({ cut }) => {
+    if (folder !== path || !cut.length) return;
+    note.textContent = cutText(cut); note.hidden = false;
+  }).catch(() => {});  // only a hint: starting the task reports a folder that can't be read
+}
 function openVerify(open) {
   $("#f-verify").hidden = !open;
   $("#b-verify").setAttribute("aria-expanded", open);
@@ -1246,6 +1306,7 @@ function drawSettings(s) {
     el("h3", "sub", "Antigravity"), agy,
     el("h3", "sub", T("How the team works")),
     row(T("Small tasks go straight to Antigravity"), T("Adds the choice Automatic: a small task with a verify command starts without a plan from Claude. Claude steps in when the command fails or can't be trusted. You can still choose who does each task."), toggle("direct_first"), "direct_first"),
+    row(T("Try out the result"), T("Before a task counts as done, a new conversation opens the result and uses it like its user would, and keeps screenshots or output. One more run per task, and one more Claude call when Claude plans the task."), toggle("tryout"), "tryout"),
     row(T("Learn from tasks"), T("After each task Claude looks back and keeps useful lessons. One more Claude call per task."), toggle("learn"), "learn"),
     row(T("Check cited sources"), T("For research, opens the pages an answer cites and checks that they say so."), toggle("check_sources"), "check_sources"),
     row(T("Make tasks undoable"), T("Saves the folder before a task changes it."), toggle("restore_points"), "restore_points"),
