@@ -15,9 +15,10 @@ It follows a two-level recursion. The names come from Google's [Harness²](https
 - **Level 1, task-level recursion: Propose → Probe → Compose** (built, step 1)
   - **Propose:** Claude decides whether a goal is *atomic* (one executor run, checkable) or should be *split* into sub-goals.
   - **Probe:** Antigravity attempts an atomic goal through the agy-bridge MCP server. Claude checks the output against success criteria and, if it falls short, sends targeted feedback as a follow-up in the same Antigravity session. Up to `HARNESS_MAX_ATTEMPTS` tries.
-  - **Briefing:** before Claude plans, the harness shows it the file names in the working folder, the project's rules (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`) and the start of the README, plus what earlier steps found and which files they changed. Antigravity gets the success criteria along with its instructions.
+  - **Briefing:** before Claude plans, the harness shows it the file names in the working folder, the project's rules (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`), its goals and trade-offs (see [Rules and goals](#rules-and-goals)) and the start of the README, plus what earlier steps found and which files they changed. Antigravity gets the success criteria along with its instructions.
   - **Evidence:** Claude doesn't have to take Antigravity's word for it. After every run the harness compares the working folder with how it was before the step, and gives Claude the list of added, modified and deleted files with diffs, plus the result of your **verify command** if you set one (see [Verify, pause and resume](#verify-pause-and-resume)).
   - **Sources:** when a step's facts need sources (research, comparisons), the harness opens the pages the answer cites and Claude judges each important statement against its page, so a link that opens but says something else is caught (see [Checking cited sources](#checking-cited-sources)).
+  - **Trying it out:** before a task counts as done, a new session that didn't do the work opens the result and uses it, and leaves screenshots or output (see [Trying out the result](#trying-out-the-result)).
   - **Compose:** for a split goal, each sub-goal is solved recursively (up to `HARNESS_MAX_DEPTH`), then Claude combines the results and judges whether the parent goal is met.
   - **Replan and repair:** when a sub-goal fails, or Compose finds a gap, Claude decides whether to carry on, replace the remaining sub-goals, or stop. When the final checks fail on a split task, the problems go back to Antigravity as a repair step. Both are limited by `HARNESS_MAX_REPLANS`.
 - **Level 2, cross-task recursion: Reflect → Update** (built, step 3)
@@ -337,7 +338,31 @@ harness resume <task_id> --force                        # ...still marked runnin
   - A file changed again after the task is kept as it is and listed.
   - Files your `.gitignore` leaves out, `node_modules`, virtual environments and git repositories inside the folder are not covered. Private files that `.gitignore` doesn't leave out are copied like any other.
   - A folder with more than 20,000 files or 1 GB gets no restore point; the task runs anyway and its page says so. The last 30 tasks per folder are kept. Turn it off with `restore_points = false`.
-- **What Claude sees:** before planning, up to 200 file names, the project's rules files and the README, all shortened if long. When checking, diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
+- **What Claude sees:** before planning, up to 200 file names, the project's rules, goals and README (see [Rules and goals](#rules-and-goals)). When checking, diffs are cut to about 24,000 characters per check. Files that look private (`.env`, `*.key`, `*secret*` and so on) are named but their content is never sent. Folders such as `node_modules`, `.venv`, `dist` and `build` are not looked at.
+
+## Trying out the result
+
+Tests and diffs don't show that a page opens or a button works. So when the work is finished and has passed the other checks, the harness starts one more run in a new session that took no part in it. That tester opens the product, uses it the way its user would, and saves screenshots or output. If the project has `docs/features.md`, the tester follows the parts the work affects.
+
+- **It works:** the task is done. The evidence is on the task page, under the result.
+- **Problems:** they go back as a repair step, and the result is tried out again, at most `max_replans` times. If they stay, the task fails.
+- **Not verified:** nobody could use it, or there was no real evidence after two tries. The task still finishes, and the page says so plainly.
+
+Who decides: when Claude has a part in the task, it looks at the screenshots and output itself, one extra Claude call. In a small task that went straight to Antigravity, or a task given to one of them alone, the tester's own verdict counts and the page says that Claude didn't look.
+
+The harness itself still runs only your verify command, never one an agent suggested. The tester uses the access it already has. It is told not to change the project, not to sign in anywhere and not to send anything; the harness puts back project files it changed anyway, as far as restore points reach, and lists the rest. It can't undo things outside the folder.
+
+Skipped when only documents changed, without a working folder, in test runs and in practice rounds. The evidence is kept in `.harness/evidence` next to `harness.db`. Turn it off under Settings or with `tryout = false`.
+
+## Rules and goals
+
+Before planning, Claude is shown these files from the working folder, if they are there:
+
+- **Rules:** `AGENTS.md`, `GEMINI.md` (also in `.agents/`) and `CLAUDE.md`, up to 20,000 characters each.
+- **Goals and trade-offs:** `project-goals.md`, `goals.md`, `design-principles.md`, `principles.md` and `decisions.md`, in `docs/` or at the top, up to 10,000 characters each.
+- **README:** the first and last part, 3,000 characters.
+
+Of a longer file Claude sees the start and the end. The dashboard says so when you choose the folder and again on the task page, and `harness run` prints it. Claude is also told to have the executor read the whole file.
 
 ## Checking cited sources
 
@@ -396,7 +421,7 @@ A task on **Automatic** with a verify command, and a description under about 4,0
 | Verify command after the work | What happens |
 |---|---|
 | Fails, or Antigravity runs out of time | Claude takes over: it sees what was tried and what went wrong, and plans the rest |
-| Passes, it failed before, and Antigravity left the tests alone | Done, without any Claude call |
+| Passes, it failed before, and Antigravity left the tests alone | The result is [tried out](#trying-out-the-result); if it works, done without any Claude call |
 | Passes, but Antigravity changed tests or their settings | Claude checks the work, because Antigravity can't mark its own |
 | Passes, but it also passed before the work | Claude checks the work, because passing doesn't show the goal is met |
 
@@ -459,6 +484,7 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `verify_timeout` | `HARNESS_VERIFY_TIMEOUT` | `600` | Seconds one run of a verify command may take |
 | `learn` | `HARNESS_LEARN` | `true` | Reflect and update the playbook after each task |
 | `direct_first` | `HARNESS_DIRECT_FIRST` | `true` | Small tasks with a verify command [go straight to Antigravity](#small-tasks-go-straight-to-antigravity) |
+| `tryout` | `HARNESS_TRYOUT` | `true` | Before a task counts as done, a new session [uses the result](#trying-out-the-result) and keeps evidence |
 | `restore_points` | `HARNESS_RESTORE_POINTS` | `true` | Save the folder before a task changes it, so the task can be undone |
 | `recall_limit` | `HARNESS_RECALL_LIMIT` | `8` | Max lessons shown to Claude per Propose |
 | `workspaces` | `HARNESS_WORKSPACES` | `.harness/workspaces` | Where practice rounds create task folders |
@@ -478,8 +504,9 @@ Settings come from `harness.toml` in the current folder (see `harness.toml.examp
 | `harness/preferences.py`, `harness/folders.py` | The dashboard's settings page and folder chooser |
 | `harness/checks.py` | Automatic checks: validating, snapshotting changed files, running `forbid` / `require` rules |
 | `harness/evidence.py` | What the harness observes itself: changed files with diffs, and running verify commands |
-| `harness/briefing.py` | What each side is told before it works: the folder and its rules, earlier results, the success criteria |
+| `harness/briefing.py` | What each side is told before it works: the folder, its rules and goals, earlier results, the success criteria |
 | `harness/sources.py` | Opens cited public web pages and settles which statements they back |
+| `harness/tryout.py` | Having the result used by somebody who didn't make it, and checking the evidence |
 | `harness/restore.py` | Restore points: saves the folder before a task, and undo and redo |
 | `harness/limits.py` | Reads when a Claude usage limit resets |
 | `harness/store.py` | SQLite schema and read/write helpers |

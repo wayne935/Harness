@@ -15,7 +15,8 @@
             return Compose(goal, results); if gaps remain: Replan again
 
     At the end the automatic checks and the verify command run over the whole task.
-    What they find goes back to the executor as a repair step.
+    When they pass, a new session that didn't do the work opens the result and uses it (see
+    `tryout.py`). What any of them find goes back to the executor as a repair step.
 
 Level 2 (cross-task) wraps around it, see `learning.py`:
     Recall  relevant lessons are handed to every Propose
@@ -51,11 +52,13 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import checks as checklib
-from . import briefing, evidence, learning, limits, restore, sources
+from . import briefing, evidence, learning, limits, restore, sources, tryout
 from .config import Settings
 from .executor import ExecResult, Executor, alone
 from .orchestrator import Check, Composition, Orchestrator, Proposal, Replan
@@ -162,7 +165,7 @@ class Harness:
             task_before = await self._baseline(task_id, "", cwd)
             root = next((n for n in self.store.nodes(task_id) if n["parent_id"] is None), None)
             res = await self._solve(task_id, None, goal, context="", depth=0, cwd=cwd, node=root)
-            res = await self._finalize(task_id, res, cwd, task_before)
+            res = await self._finalize(task_id, res, cwd, task_before, graded=grader is not None)
             self_passed = res.passed
             if grader is not None:
                 try:
@@ -210,8 +213,8 @@ class Harness:
         finally:
             self.store.add_call(task_id, who, what, time.monotonic() - began)
 
-    async def _finalize(self, task_id, res: NodeResult, cwd, before) -> NodeResult:
-        """The final gate: automatic checks over everything the task changed, and the verify command.
+    async def _finalize(self, task_id, res: NodeResult, cwd, before, graded=False) -> NodeResult:
+        """The final gate: automatic checks over everything the task changed, the verify command, and using the result.
         What they find is sent back to the executor as a repair step, up to max_replans times."""
         root = next(n for n in self.store.nodes(task_id) if n["parent_id"] is None)
         repairs = [n for n in self.store.nodes(task_id) if n["parent_id"] == root["id"] and n["kind"] == "repair"]
@@ -220,7 +223,7 @@ class Harness:
             repaired = (await self._solve(task_id, root["id"], repairs[-1]["goal"], "", 1, cwd, node=repairs[-1])).passed
         used = len(repairs)
         while True:
-            problems = []
+            problems, tried = [], False
             final = await self._gate(task_id, None, cwd, before, stages=("probe", "final"), attempt=None)
             if final is not None and not final[0]:
                 problems.append(final[1])
@@ -229,10 +232,13 @@ class Harness:
                 ok, text = await self._run_verify(task_id, None, cwd, None)
                 if not ok:
                     problems.append(text)
+            if not problems and res.passed and not graded and (found := await self._try_out(task_id, cwd, before, used)):
+                problems, tried = [found], True
             if not problems or not res.passed:
                 return res
             problem = "\n\n".join(problems)
-            if root["kind"] != "split" or used >= self.s.max_replans or not repaired:
+            # a task done in one step has already had its retries, unless using it is what brought this up
+            if not (root["kind"] == "split" or tried or used) or used >= self.s.max_replans or not repaired:
                 return NodeResult(res.goal, res.result + "\n\n" + problem, False)
             used += 1
             self.store.log(task_id, None, "harness", "repair", {"round": used, "problem": problem})
@@ -246,6 +252,90 @@ class Harness:
                                   "No test was weakened, skipped or deleted to get there."])
             repaired = (await self._solve(task_id, root["id"], f"Repair round {used}: fix what the final checks found",
                                           "", 1, cwd, preset=fix)).passed
+
+    async def _try_out(self, task_id, cwd, before, used: int) -> str:
+        """Have a session that didn't do the work use the result (see `tryout.py`). Returns the problems found, or ""."""
+        if not (self.s.tryout and cwd and before is not None and self._worker != "mock" and self.store.path) \
+                or self._goal.startswith("[practice: "):  # practice tasks have tests of their own
+            return ""
+        events = self.store.events(task_id)
+        # what a resumed task already did in this round
+        since = events[max((i + 1 for i, e in enumerate(events) if e["phase"] == "repair"), default=0):]
+        if done := tryout.last(since):
+            return done["feedback"]
+        log = lambda phase, payload: self.store.log(task_id, None, "harness", phase, payload)  # noqa: E731
+        files = checklib.changed(before, await asyncio.to_thread(checklib.snapshot, cwd))
+        if why := tryout.nothing_to_use(files):
+            log("tryout", {"outcome": "skipped", "why": why, "feedback": ""})
+            return ""
+        # A task that Claude had no part in so far stays that way: then the tester's own verdict counts.
+        by_claude = not self._alone and any(e["actor"] == "orchestrator" for e in events)
+        round_, goal = used + 1, self._with_decisions(self._goal)
+        results = [e["payload"] for e in since if e["phase"] == "tryout_result"]
+        attempt, report, session, short = len(results), results[-1] if results else None, None, ""
+        while True:
+            if report is None or short:
+                attempt += 1
+                report, session = await self._use_it(task_id, cwd, goal, files, round_, attempt, session, short)
+            dest = tryout.place(self.store, task_id) / f"{round_}-{attempt}"
+            short = report["why"] if report["worked"] is None else ""
+            by, feedback, summary = "tester", tryout.problems_text(report), ""
+            if by_claude and not short:
+                check = await self._ask(task_id, None, self.orch.judge_use, goal, tryout.as_text(report, dest),
+                                        tryout.images(report, dest), report["altered"])
+                by, summary = "claude", check.summary
+                feedback = (check.problems.strip() or check.summary) if check.outcome == "problems" else ""
+                short = (check.problems.strip() or check.summary) if check.outcome == "not_shown" else ""
+            if short and attempt < tryout.TRIES and not report["timed_out"]:
+                continue
+            outcome = "not_tried" if short else "problems" if feedback else "works"
+            if feedback:
+                feedback = f"Somebody opened the result and used it the way its user would. It didn't work as asked:\n{feedback}"
+            log("tryout", {"outcome": outcome, "by": by, "summary": summary, "why": short, "feedback": feedback,
+                           "folder": f"{round_}-{attempt}",
+                           **{k: report[k] for k in ("steps", "problems", "not_tried", "files", "altered")}})
+            return feedback
+
+    async def _use_it(self, task_id, cwd, goal, files, round_, attempt, session, short) -> tuple[dict, str | None]:
+        """One run of the tester. Returns its report with the evidence already put away, and its session."""
+        dest = tryout.place(self.store, task_id) / f"{round_}-{attempt}"
+        errors = 0
+        while True:
+            guard = await asyncio.to_thread(tryout.Guard, self.store, task_id, cwd, self.s.restore_points)
+            try:
+                try:
+                    folder = await asyncio.to_thread(tryout.prepare, cwd)
+                except OSError as e:
+                    out, folder = ExecResult(f"no folder for the evidence: {e}", is_error=True), None
+                    errors = MAX_EXEC_ERRORS
+                else:
+                    features = next((p for p in ("docs/features.md", "FEATURES.md") if Path(cwd, p).is_file()), None)
+                    prompt = tryout.instructions(goal, files, folder, features)
+                    follow_up = tryout.again(short, folder) if short else ""
+                    self.store.log(task_id, None, "harness", "tryout_send", {
+                        "round": round_, "attempt": attempt, "prompt": follow_up or prompt})
+                    call = self.exec.follow_up(session, follow_up, cwd) if session and short else \
+                        self.exec.run(f"{prompt}\n\n{follow_up}".strip(), cwd)
+                    out = await self._timed(task_id, self._worker, "tryout", call)
+                report = {"worked": None, "steps": [], "problems": [], "not_tried": [], "files": {}, "why": out.output[:500]}
+                if not out.is_error:
+                    await asyncio.to_thread(shutil.rmtree, dest, True)
+                    report = await asyncio.to_thread(tryout.collect, folder, dest)
+            finally:  # also when the task is stopped: nothing of the tester's stays in the project
+                tryout.clear(cwd)
+                restored, altered = guard.put_back()
+            timed_out = out.is_error and bool(_TIMED_OUT.search(out.output))
+            if out.is_error and not timed_out and folder:
+                errors += 1
+                self.store.log(task_id, None, "harness", "tryout_error", {"error": out.output[:1000]})
+                if errors < MAX_EXEC_ERRORS:
+                    session = None
+                    continue
+                raise ExecutorUnavailable(f"{'Claude' if self._alone == 'claude' else 'Antigravity'} failed {errors} times in a row: {out.output[:500]}")
+            report |= {"round": round_, "attempt": attempt, "restored": restored, "altered": altered,
+                       "timed_out": timed_out or folder is None, "output": out.output[:3000]}
+            self.store.log(task_id, None, "executor", "tryout_result", report)
+            return report, out.session_id or session
 
     async def learn(self, task_id: str, passed: bool, ctx: dict | None = None) -> None:
         """Level 2: score recalled lessons, then Reflect -> Update. Never fails the task."""
@@ -468,7 +558,11 @@ class Harness:
                         "it must exit 0.")
         if self._decisions and depth > 0:
             context += f"\n{self._decisions}"
-        folder = await asyncio.to_thread(briefing.overview, cwd)
+        docs: list[briefing.Document] = []
+        folder = await asyncio.to_thread(briefing.overview, cwd, docs)
+        read = briefing.reading(docs)
+        if read and not any(e["phase"] == "briefing" and e["payload"]["files"] == read for e in self.store.events(task_id)):
+            self.store.log(task_id, None, "harness", "briefing", {"files": read})
         if folder:
             context += f"\n\n{folder}"
         return await self._ask(task_id, node, self.orch.propose, goal, context, depth, self.s.max_depth,

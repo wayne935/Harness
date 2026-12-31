@@ -81,6 +81,21 @@ const ZH = {
   "Claude and the verify command": "Claude 和驗證指令", "Verify command": "驗證指令", "Not used": "沒有用到", "Not used so far": "目前沒用到", "{n} time": "{n} 次", "{n} times": "{n} 次",
   "planning {n}": "規劃 {n}", "checking {n}": "驗收 {n}", "changing the plan {n}": "改計畫 {n}", "putting together {n}": "整合 {n}", "lessons {n}": "回顧 {n}", "grading {n}": "評分 {n}",
 
+  // trying out the result, and long rules
+  "Claude saw only part of a file": "Claude 沒有看到完整的檔案", "Claude read the project's rules and goals": "Claude 讀了專案的規則和目標",
+  "{path} has {size} characters and Claude sees {shown} of them, the start and the end.": "{path} 有 {size} 個字元，Claude 只看得到開頭和結尾共 {shown} 個。",
+  "{path} is too big, so Claude sees none of it.": "{path} 太大了，Claude 完全看不到。", "Shorten it, or move what isn't a rule to another file.": "請縮短內容，或把不是規則的部分移到別的檔案。",
+  "Having the result tried out": "開始實際操作成品", "in a new conversation that didn't do the work": "由沒參與製作的新對話來操作", "Trying out the result hit an error": "實際操作時發生錯誤",
+  "Repair round {n}": "第 {n} 輪修復",
+  "Not tried out": "沒有實際操作", "Only documents changed, so there is nothing to open and use.": "只改了文件，沒有可以打開來操作的東西。", "No file changed, so there is nothing to open and use.": "沒有檔案改動，沒有可以打開來操作的東西。",
+  "Tried it out: works": "實際操作過，可以用", "Tried it out: problems found": "實際操作時發現問題", "Nobody could try it out": "未驗證：沒能實際操作",
+  "Problems:": "問題：", "Not verified:": "未驗證：", "Changed while trying it out, and couldn't be put back:": "操作時被改動，而且無法恢復：",
+  "The one who tried it out decided this. Claude didn't look at the evidence.": "這是操作的人自己的判斷，Claude 沒有看過證據。",
+  "{n} screenshot": "{n} 張截圖", "{n} screenshots": "{n} 張截圖", "{n} thing not verified": "{n} 項未驗證", "{n} things not verified": "{n} 項未驗證",
+  "{who} is trying out the result": "{who} 正在實際操作成品", "Claude is looking at the evidence": "Claude 正在看操作的證據", "looking at the evidence {n}": "看操作證據 {n}",
+  "Your verify command accepted this and a separate conversation tried it out. Claude didn't look at it.": "這次由你的驗證指令驗收，也有另一個對話實際操作過，但 Claude 沒有看過。",
+  "Try out the result": "實際操作成品", "Before a task counts as done, a new conversation opens the result and uses it like its user would, and keeps screenshots or output. One more run per task, and one more Claude call when Claude plans the task.": "任務算完成之前，由一個新對話像使用者一樣打開成品來操作，並留下截圖或輸出。每個任務會多執行一次；由 Claude 規劃的任務也會多用一次 Claude。",
+
   // who has the work now
   "Claude is planning": "Claude 正在規劃", "Claude is planning the first step": "Claude 正在規劃第一步", "Handing over to {who}": "正在交給 {who}",
   "{who} is working": "{who} 正在執行", "{who} is fixing it": "{who} 正在修正", "Trying {who} again": "正在重試 {who}", "Checking the result": "正在檢查結果",

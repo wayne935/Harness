@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import checks as checklib
-from . import folders, learning, practice, preferences, restore
+from . import briefing, folders, learning, practice, preferences, restore, tryout
 from .config import Settings, clean_path
 from .executor import alone, cannot_run, executor_for
 from .loop import CannotResume, Harness, claim, pause, pause_orphans, submit_answers
@@ -97,6 +97,7 @@ class Preferences(BaseModel):
     check_sources: bool | None = None
     restore_points: bool | None = None
     direct_first: bool | None = None
+    tryout: bool | None = None
 
 
 class NewFolder(BaseModel):
@@ -200,6 +201,16 @@ def create_app(
         except folders.FolderError as e:
             raise HTTPException(400, str(e))
 
+    @app.get("/api/rules")
+    async def rules(request: Request, path: str):
+        """Which of a folder's rules and goals are too long for Claude to see in full."""
+        _guard_host(request)
+        cwd = clean_path(path)
+        if not os.path.isdir(cwd):
+            raise HTTPException(400, f"Working directory does not exist: {cwd}")
+        docs = await asyncio.to_thread(briefing.documents, cwd)
+        return {"cut": [f for f in briefing.reading(docs) if f["cut"]]}
+
     @app.post("/api/folders", status_code=201)
     async def new_folder(body: NewFolder, request: Request):
         _guard_local(request)
@@ -219,6 +230,17 @@ def create_app(
         if not task:
             raise HTTPException(404, "No such task")
         return {"task": task, "nodes": store.nodes(task_id), "events": store.events(task_id, after), "usage": store.usage(task_id)}
+
+    @app.get("/api/tasks/{task_id}/evidence/{attempt}/{name}")
+    async def get_evidence(task_id: str, attempt: str, name: str, request: Request):
+        """A screenshot or output from trying out the result."""
+        _guard_host(request)
+        if not (store.path and store.task(task_id) and tryout.TRY_NAME.fullmatch(attempt) and tryout.EVIDENCE_NAME.fullmatch(name)):
+            raise HTTPException(404, "No such file")
+        path = tryout.place(store, task_id) / attempt / name
+        if not path.is_file():
+            raise HTTPException(404, "No such file")
+        return FileResponse(path, media_type=tryout.MEDIA[path.suffix[1:]], headers={"X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/lessons")
     async def list_lessons(q: str = "", limit: int = 0, status: str = ""):

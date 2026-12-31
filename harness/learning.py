@@ -130,6 +130,8 @@ def build_trace(store: Store, task_id: str, max_chars: int = 30000, per_output: 
             lines += [f"{ind}  new sub-goal: {s}" for s in p["subgoals"]]
         elif ph == "repair":
             lines.append(f"REPAIR ROUND {p['round']}: {p['problem'][:500]}")
+        elif ph == "tryout" and p["outcome"] != "skipped":
+            lines.append(f"USED THE RESULT LIKE ITS USER WOULD: {p['outcome']} - {p['feedback'] or p['why'] or p['summary']}"[:1500])
         elif ph == "error":
             lines.append(f"{ind}ERROR: {p['error']}")
         elif ph == "grade":

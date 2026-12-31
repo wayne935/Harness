@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from . import sources
+from . import briefing, sources, tryout
 from .config import Settings, clean_path
 from .executor import AgyBridgeExecutor, alone, cannot_run, executor_for
 from .loop import CannotResume, Harness, claim, open_questions, pause, submit_answers
@@ -112,10 +112,24 @@ async def _finish(store: Store, task_id: str, executor, go) -> int:
     print(res.result)
     if cited := sources.tally(store.events(task_id)):
         print("\nCited sources: " + ", ".join(f"{n} {k}" for k, n in cited.items() if n))
+    if line := _tried_out(store, task_id):
+        print("\n" + line)
+    for f in briefing.cut_files(store.events(task_id)):
+        print(f"\nWarning: Claude saw only {f['shown']} of the {f['size']} characters in {f['path']}. Shorten it, or split off what isn't a rule.")
     if used := _usage(store, task_id):
         print("\n" + used)
     print(f"\nSee the full trace with: harness show {task_id}")
     return 0 if res.passed else 1
+
+
+def _tried_out(store: Store, task_id: str) -> str:
+    """One line on whether anybody used the result, and where the evidence is."""
+    t = tryout.last(store.events(task_id))
+    if not t or t["outcome"] == "skipped":
+        return ""
+    said = {"works": "Tried out like its user would: works.", "problems": "Tried out like its user would: problems found.",
+            "not_tried": f"NOT tried out by anybody: {t['why']}"}[t["outcome"]]
+    return said + (f" Evidence: {tryout.place(store, task_id) / t['folder']}" if t["files"] else "")
 
 
 def _usage(store: Store, task_id: str) -> str:

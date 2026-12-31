@@ -123,3 +123,30 @@ def test_overview_of_a_big_folder_lists_the_top_and_counts_the_rest(tmp_path):
 
 def test_an_empty_folder_is_said_to_be_empty(tmp_path):
     assert "empty" in briefing.overview(tmp_path)
+
+
+def test_goals_and_long_rules(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "project-goals.md").write_text("For site staff.")
+    (tmp_path / "docs" / "design-principles.md").write_text("Never lose a photo.")
+    (tmp_path / "CLAUDE.md").write_text("a" * 15_000 + "MIDDLE" + "b" * 4_000)  # used to be shortened
+    text = briefing.overview(tmp_path)
+    assert "For site staff." in text and "Never lose a photo." in text and "MIDDLE" in text and "only a part" not in text
+    assert not any(d["cut"] for d in briefing.reading(briefing.documents(tmp_path)))
+
+    (tmp_path / "CLAUDE.md").write_text("a" * 15_000 + "MIDDLE" + "b" * 15_000)
+    (tmp_path / "AGENTS.md").write_text("x" * 300_000)  # too big to be read at all
+    text = briefing.overview(tmp_path)
+    assert "MIDDLE" not in text and text.count("You see only a part of this file") == 2
+    cut = {d["path"]: d["shown"] for d in briefing.reading(briefing.documents(tmp_path)) if d["cut"]}
+    assert cut == {"AGENTS.md": 0, "CLAUDE.md": 20_000}
+
+
+def test_the_task_says_once_what_claude_saw_only_partly(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("x" * 20_001)
+    store = Store(tmp_path / "h.db")
+    tid, _ = asyncio.run(Harness(Settings(learn=False), store, Planner({"ROOT": ["one", "two"]}), Writer(ws)).run_task("ROOT", str(ws)))
+    assert [e["phase"] for e in store.events(tid)].count("briefing") == 1
+    assert briefing.cut_files(store.events(tid)) == [{"path": "AGENTS.md", "kind": "rules", "size": 20_001, "shown": 20_000, "cut": True}]

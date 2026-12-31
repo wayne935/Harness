@@ -33,6 +33,8 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import tryout
+from .briefing import cut_files
 from .sources import tally
 
 INSTRUCTIONS = """\
@@ -187,6 +189,8 @@ def summarize_task(data: dict, url: str, recent: int = 8) -> dict:
         **({"cited_sources": cited} if (cited := tally(events)) else {}),
         **({"route": r} if (r := (task.get("options") or {}).get("route")) else {}),
         **({"usage": u} if (u := data.get("usage")) else {}),
+        **({"tried_out": {k: t[k] for k in ("outcome", "summary", "why", "not_tried") if t.get(k)}} if (t := tryout.last(events)) else {}),
+        **({"claude_saw_only_part_of": [f["path"] for f in cut]} if (cut := cut_files(events)) else {}),
         "minutes": round(elapsed / 60, 1),
         "steps": _progress(nodes, events),
         "executor_runs": sum(e["phase"] == "probe_result" for e in events),
